@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}audit{% endblock %}
+{% block title %}Audit log{% endblock %}
 {% block content %}
 
 <div class="page-header">
@@ -12,22 +12,26 @@
 <article class="card">
     <header>
         <form method="get" action="/audit" class="filters">
+            <label>Actor
             <select name="actor">
                 <option value="">all actors</option>
                 {% for a in actors %}
                 <option value="{{ a }}" {% if a == filter_actor %}selected{% endif %}>{{ a }}</option>
                 {% endfor %}
-            </select>
+            </select></label>
+            <label>Event type
             <select name="action">
                 <option value="">all actions</option>
                 {% for a in action_prefixes %}
                 <option value="{{ a }}" {% if a == filter_action %}selected{% endif %}>{{ a }}.*</option>
                 {% endfor %}
-            </select>
-            <input name="q" value="{{ filter_q }}" placeholder="search target/detail" style="min-width:14rem">
+            </select></label>
+            <label>Search
+                <input name="q" type="search" value="{{ filter_q }}" placeholder="Target or detail">
+            </label>
             <button class="btn-sm" type="submit">Filter</button>
             {% if filter_actor or filter_action or filter_q %}
-            <a href="/audit" class="muted" style="font-size:.82rem">clear</a>
+            <a href="/audit" class="muted">Clear filters</a>
             {% endif %}
         </form>
     </header>
@@ -37,23 +41,23 @@
         <p>Try clearing the filter or perform an action somewhere in the panel.</p>
     </div>
     {% else %}
-    <div class="table-wrap">
-    <table class="data">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Audit log">
+    <table class="data responsive-data">
         <thead>
             <tr>
-                <th class="sortable" onclick="sortTable(this)">When</th>
-                <th class="sortable" onclick="sortTable(this)">Actor</th>
-                <th class="sortable" onclick="sortTable(this)">Action</th>
-                <th class="sortable" onclick="sortTable(this)">Target</th>
-                <th>Detail</th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by When">When</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Actor">Actor</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Action">Action</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Target">Target</button></th>
+                <th scope="col">Detail</th>
             </tr>
         </thead>
         <tbody>
             {% for r in rows %}
             <tr>
-                <td class="cell-tight muted" style="font-size:.82rem">{{ r.ts }}</td>
-                <td class="cell-tight">{{ r.actor }}</td>
-                <td class="cell-tight">
+                <td data-label="When" class="cell-tight muted">{{ r.ts }}</td>
+                <td data-label="Actor" class="cell-tight">{{ r.actor }}</td>
+                <td data-label="Action" class="cell-tight">
                     {% set last = r.action.split('.')[-1] %}
                     {% if last == 'fail' %}
                         <span class="badge badge-err">{{ r.action }}</span>
@@ -65,8 +69,8 @@
                         <span class="badge badge-info">{{ r.action }}</span>
                     {% endif %}
                 </td>
-                <td class="truncate muted" style="font-size:.82rem" title="{{ r.target }}">{{ r.target or "" }}</td>
-                <td class="muted" style="font-size:.82rem">{{ r.detail or "" }}</td>
+                <td data-label="Target" class="truncate muted" title="{{ r.target }}">{{ r.target or "" }}</td>
+                <td data-label="Detail" data-wide class="muted">{{ r.detail or "" }}</td>
             </tr>
             {% endfor %}
         </tbody>
@@ -81,9 +85,9 @@
             {% if filter_action %}{% set _ = qs.update({'action': filter_action}) %}{% endif %}
             {% if filter_q %}{% set _ = qs.update({'q': filter_q}) %}{% endif %}
             {% set _ = qs.update({'page': page - 1}) %}
-            <a href="/audit?{{ qs|urlencode }}" class="{{ 'disabled' if page <= 1 }}">← prev</a>
+            {% if page > 1 %}<a href="/audit?{{ qs|urlencode }}">Previous</a>{% endif %}
             {% set _ = qs.update({'page': page + 1}) %}
-            <a href="/audit?{{ qs|urlencode }}" class="{{ 'disabled' if page >= pages }}">next →</a>
+            {% if page < pages %}<a href="/audit?{{ qs|urlencode }}">Next</a>{% endif %}
         </span>
     </div>
     {% endif %}

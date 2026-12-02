@@ -1,8 +1,7 @@
-"""HTML views (htmx + Pico). Read-only renders; mutations go through the
-form-posting endpoints in the other routers and redirect back here."""
+"""HTML views for the administration panel."""
 from __future__ import annotations
 
-import subprocess
+from pathlib import Path
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
@@ -12,36 +11,11 @@ from fastapi.templating import Jinja2Templates
 from app import db as dbmod
 from app.auth import require_user
 from app.routers.peers import _list as list_peers_with_meta
-from app.routers.settings import _SERVICE_FOR_TOGGLE
+from app.routers.settings import _SERVICE_FOR_TOGGLE, service_states
 from app.services import diagnostics, traffic
 
 router = APIRouter()
-_templates = Jinja2Templates(directory="app/web/templates")
-
-
-# Audit events that don't count as "pending changes" (they don't alter the
-# rendered ruleset / dnsmasq config).
-_NON_MUTATIONS = (
-    "apply.ok", "apply.fail",
-    "login", "logout",
-    "host.scan",
-    "user.password_changed", "user.create", "user.delete", "user.reset_password",
-)
-
-
-def _pending_count(conn) -> int:
-    """How many DB-state-changing actions sit between the last successful
-    Apply and now. The topbar reads this to know whether to nag the user."""
-    last_apply_id = conn.execute(
-        "SELECT COALESCE(MAX(id), 0) AS i FROM audit_log WHERE action='apply.ok'"
-    ).fetchone()["i"]
-    placeholders = ",".join(["?"] * len(_NON_MUTATIONS))
-    row = conn.execute(
-        f"SELECT COUNT(*) AS c FROM audit_log "
-        f"WHERE id > ? AND action NOT IN ({placeholders})",
-        (last_apply_id, *_NON_MUTATIONS),
-    ).fetchone()
-    return int(row["c"])
+templates = Jinja2Templates(directory=Path(__file__).resolve().parents[1] / "web" / "templates")
 
 
 def _tor_inconsistency(conn) -> str | None:
@@ -70,12 +44,18 @@ def _tor_inconsistency(conn) -> str | None:
 
 
 def _flags(request: Request) -> dict:
-    conn = request.app.state.db
+    conn = request.state.db
+    cfg = request.app.state.cfg
+    hostname = request.url.hostname or "localhost"
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
     return {
+        "wg_dashboard_url": f"http://{hostname}:{cfg.wg_dashboard_port}",
+        "feedback": request.app.state.flashes.pop(request),
         "dirty": dbmod.is_dirty(conn),
         "last_error": getattr(request.app.state, "last_error", None),
-        "gateway_name": request.app.state.cfg.gateway_name,
-        "pending_count": _pending_count(conn),
+        "gateway_name": cfg.gateway_name,
+        "pending_count": dbmod.pending_count(conn),
         "tor_warning": _tor_inconsistency(conn),
     }
 
@@ -84,41 +64,35 @@ def _flags(request: Request) -> dict:
 
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     cfg = request.app.state.cfg
 
     settings = {
         k: dbmod.get_setting(conn, k, "false") == "true"
         for k in _SERVICE_FOR_TOGGLE
     }
-    services = {}
-    for key, svc in _SERVICE_FOR_TOGGLE.items():
-        r = subprocess.run(
-            ["sudo", "/usr/bin/systemctl", "is-active", svc],
-            capture_output=True, text=True,
-        )
-        services[svc] = r.stdout.strip() or "unknown"
+    services = service_states()
+    flags = _flags(request)
 
     # Traffic totals + last-24h sparkline per relevant interface.
     totals = traffic.proc_totals()
     iface_cards = []
-    for name in (cfg.wan_iface, cfg.lan_iface, "wg0"):
+    for name in dict.fromkeys((cfg.wan_iface, cfg.lan_iface, "wg0")):
         t = totals.get(name)
         if not t:
             continue
-        history = traffic.vnstat_hourly(name, hours=24)
+        history = traffic.recent_history(name)
         iface_cards.append({
             "name": name,
             "rx_total": t["rx_bytes"],
             "tx_total": t["tx_bytes"],
             "rx_series": ",".join(str(h["rx"]) for h in history),
-            "tx_series": ",".join(str(h["tx"]) for h in history),
             "has_history": bool(history),
         })
 
     # Tor pipeline health (only show the card if Tor is enabled or any
     # peer/host has tor_routed=1 — otherwise it's noise on the dashboard).
-    show_tor_health = settings.get("tor_enabled") or _tor_inconsistency(conn) is not None
+    show_tor_health = settings.get("tor_enabled") or flags["tor_warning"] is not None
     tor_checks = diagnostics.tor_health(cfg.tor_trans_port) if show_tor_health else []
 
     # ---- stat cards ----
@@ -129,10 +103,7 @@ def dashboard(request: Request, user: str = Depends(require_user)):
         1 for p in wg_peers
         if p.last_handshake and (now_ts - p.last_handshake) < 180
     )
-    hosts_total = conn.execute("SELECT COUNT(*) AS c FROM internal_hosts").fetchone()["c"]
-    hosts_reserved = conn.execute(
-        "SELECT COUNT(*) AS c FROM internal_hosts WHERE static=1"
-    ).fetchone()["c"]
+    host_counts = conn.execute("SELECT COUNT(*) AS total, COUNT(NULLIF(static, 0)) AS reserved FROM internal_hosts").fetchone()
     acl_rules_count = conn.execute(
         "SELECT COUNT(*) AS c FROM acl_rules WHERE enabled=1"
     ).fetchone()["c"]
@@ -143,21 +114,21 @@ def dashboard(request: Request, user: str = Depends(require_user)):
     stats = {
         "peers_total": len(wg_peers),
         "peers_online": peers_online,
-        "hosts_total": hosts_total,
-        "hosts_reserved": hosts_reserved,
+        "hosts_total": host_counts["total"],
+        "hosts_reserved": host_counts["reserved"],
         "acl_rules": acl_rules_count,
         "egress_rules": egress_rules_count,
     }
 
-    return _templates.TemplateResponse("dashboard.html", {
-        "request": request, "user": user,
+    return templates.TemplateResponse(request, "dashboard.html", {
+        "user": user,
         "settings": settings, "services": services,
         "wan_iface": cfg.wan_iface, "lan_iface": cfg.lan_iface,
         "lan_cidr": cfg.lan_cidr, "wg_peer_cidr": cfg.wg_peer_cidr,
         "iface_cards": iface_cards,
         "tor_checks": tor_checks,
         "stats": stats,
-        **_flags(request),
+        **flags,
     })
 
 
@@ -165,23 +136,21 @@ def dashboard(request: Request, user: str = Depends(require_user)):
 
 @router.get("/peers", response_class=HTMLResponse)
 def peers_view(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     cfg = request.app.state.cfg
     peers = list_peers_with_meta(conn, cfg)
     now = int(datetime.now(timezone.utc).timestamp())
     for p in peers:
         p["handshake_age"] = (now - p["last_handshake"]) if p["last_handshake"] else None
-    flash = getattr(request.app.state, "peer_flash", None)
-    request.app.state.peer_flash = None
-    return _templates.TemplateResponse("peers.html", {
-        "request": request, "user": user, "peers": peers,
-        "peer_flash": flash, **_flags(request),
+    return templates.TemplateResponse(request, "peers.html", {
+        "user": user, "peers": peers,
+        **_flags(request),
     })
 
 
 @router.get("/peers/{pubkey:path}/acl", response_class=HTMLResponse)
 def acl_view(pubkey: str, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     rules = [dict(r) for r in conn.execute(
         "SELECT * FROM acl_rules WHERE peer_pubkey=? ORDER BY id", (pubkey,)
     )]
@@ -189,8 +158,8 @@ def acl_view(pubkey: str, request: Request, user: str = Depends(require_user)):
         "SELECT label FROM peer_meta WHERE pubkey=?", (pubkey,)
     ).fetchone()
     label = label_row["label"] if label_row else ""
-    return _templates.TemplateResponse("acl.html", {
-        "request": request, "user": user,
+    return templates.TemplateResponse(request, "acl.html", {
+        "user": user,
         "pubkey": pubkey, "label": label, "rules": rules,
         **_flags(request),
     })
@@ -200,10 +169,10 @@ def acl_view(pubkey: str, request: Request, user: str = Depends(require_user)):
 
 @router.get("/hosts", response_class=HTMLResponse)
 def hosts_view(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     rows = [dict(r) for r in conn.execute("SELECT * FROM internal_hosts ORDER BY ip")]
-    return _templates.TemplateResponse("hosts.html", {
-        "request": request, "user": user, "hosts": rows, **_flags(request),
+    return templates.TemplateResponse(request, "hosts.html", {
+        "user": user, "hosts": rows, **_flags(request),
     })
 
 
@@ -211,7 +180,7 @@ def hosts_view(request: Request, user: str = Depends(require_user)):
 
 @router.get("/lan-egress", response_class=HTMLResponse)
 def lan_egress_view(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     cfg = request.app.state.cfg
     subnets = [dict(r) for r in conn.execute(
         "SELECT * FROM lan_restricted_subnets ORDER BY cidr"
@@ -219,8 +188,8 @@ def lan_egress_view(request: Request, user: str = Depends(require_user)):
     rules = [dict(r) for r in conn.execute(
         "SELECT * FROM lan_egress_rules ORDER BY dst_cidr, dport"
     )]
-    return _templates.TemplateResponse("lan_egress.html", {
-        "request": request, "user": user,
+    return templates.TemplateResponse(request, "lan_egress.html", {
+        "user": user,
         "subnets": subnets, "rules": rules,
         "lan_iface": cfg.lan_iface, "lan_cidr": cfg.lan_cidr,
         "wan_iface": cfg.wan_iface,
@@ -232,15 +201,13 @@ def lan_egress_view(request: Request, user: str = Depends(require_user)):
 
 @router.get("/users", response_class=HTMLResponse)
 def users_view(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     rows = [dict(r) for r in conn.execute(
         "SELECT username, role, created_at FROM users ORDER BY username"
     )]
-    flash = getattr(request.app.state, "users_flash", None)
-    request.app.state.users_flash = None
-    return _templates.TemplateResponse("users.html", {
-        "request": request, "user": user,
-        "users": rows, "users_flash": flash,
+    return templates.TemplateResponse(request, "users.html", {
+        "user": user,
+        "users": rows,
         **_flags(request),
     })
 
@@ -249,16 +216,14 @@ def users_view(request: Request, user: str = Depends(require_user)):
 
 @router.get("/settings", response_class=HTMLResponse)
 def settings_view(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     settings = {
         k: dbmod.get_setting(conn, k, "false") == "true"
         for k in _SERVICE_FOR_TOGGLE
     }
-    flash = getattr(request.app.state, "password_flash", None)
-    request.app.state.password_flash = None
-    return _templates.TemplateResponse("settings.html", {
-        "request": request, "user": user, "settings": settings,
-        "password_flash": flash, **_flags(request),
+    return templates.TemplateResponse(request, "settings.html", {
+        "user": user, "settings": settings,
+        **_flags(request),
     })
 
 
@@ -276,7 +241,7 @@ def audit_view(
     action: str = "",
     q: str = "",
 ):
-    conn = request.app.state.db
+    conn = request.state.db
     page = max(1, page)
 
     where_clauses: list[str] = []
@@ -296,6 +261,8 @@ def audit_view(
         f"SELECT COUNT(*) AS c FROM audit_log {where_sql}", params
     ).fetchone()["c"]
 
+    pages = max(1, (total + _PER_PAGE - 1) // _PER_PAGE)
+    page = min(page, pages)
     rows = [dict(r) for r in conn.execute(
         f"SELECT * FROM audit_log {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
         params + [_PER_PAGE, (page - 1) * _PER_PAGE],
@@ -310,9 +277,8 @@ def audit_view(
         for r in conn.execute("SELECT DISTINCT action FROM audit_log")
     })
 
-    pages = max(1, (total + _PER_PAGE - 1) // _PER_PAGE)
-    return _templates.TemplateResponse("audit.html", {
-        "request": request, "user": user, "rows": rows,
+    return templates.TemplateResponse(request, "audit.html", {
+        "user": user, "rows": rows,
         "page": page, "pages": pages, "total": total, "per_page": _PER_PAGE,
         "filter_actor": actor, "filter_action": action, "filter_q": q,
         "actors": actors, "action_prefixes": action_prefixes,

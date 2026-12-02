@@ -1,24 +1,24 @@
 {% extends "base.html" %}
-{% block title %}acl{% endblock %}
+{% block title %}Peer access rules{% endblock %}
 {% block content %}
 {% set pk_url = pubkey %}
 
 <div class="page-header">
     <div>
-        <h1>{{ label or "Unnamed peer" }}</h1>
-        <p class="subtitle mono" style="font-size:.78rem;word-break:break-all">{{ pubkey }}</p>
+        <h1>Peer access rules{% if label %} · {{ label }}{% endif %}</h1>
+        <p class="subtitle mono">{{ pubkey }}</p>
     </div>
-    <div><a href="/peers" class="secondary">← Back to peers</a></div>
+    <div><a href="/peers" class="secondary">Back to peers</a></div>
 </div>
 
 <article class="card">
-    <header>Add ACL rule</header>
+    <header><h2>Add ACL rule</h2></header>
     <div class="body">
         <form method="post" action="/peers/{{ pk_url }}/acl">
             <div class="form-grid">
                 <label>Destination
                     <input name="dst_cidr" placeholder="192.168.100.211 or 192.168.100.0/24"
-                           required oninput="validateCIDR(this)">
+                           required data-validate="cidr">
                     <small class="muted">Single IP or subnet — the <code>/32</code> isn't required for hosts.</small>
                 </label>
                 <label>Protocol
@@ -30,7 +30,7 @@
                 </label>
                 <label>Port
                     <input name="dport" placeholder="optional, e.g. 8006" inputmode="numeric"
-                           oninput="validatePort(this)">
+                           data-validate="port">
                 </label>
                 <label>Action
                     <select name="action">
@@ -41,7 +41,7 @@
             </div>
             <div class="form-actions">
                 <button type="submit">Add rule</button>
-                <span class="muted">Changes take effect after <strong>Apply</strong>.</span>
+                <span class="muted">Rules are evaluated in ID order after you select <strong>Apply changes</strong>.</span>
             </div>
         </form>
     </div>
@@ -52,47 +52,47 @@
     {% if not rules %}
     <div class="body empty">
         <h3>No rules</h3>
-        <p>Without explicit rules this peer can reach <strong>nothing</strong> on the LAN.</p>
+        <p>Traffic with no matching rule follows the gateway’s base forwarding policy.</p>
     </div>
     {% else %}
-    <div class="table-wrap">
-    <table class="data">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Peer access rules">
+    <table class="data responsive-data">
         <thead>
             <tr>
-                <th class="sortable" onclick="sortTable(this)">#</th>
-                <th class="sortable" onclick="sortTable(this)">Destination</th>
-                <th class="cell-tight">Proto</th>
-                <th class="cell-tight">Port</th>
-                <th class="cell-tight">Action</th>
-                <th class="cell-tight">Enabled</th>
-                <th></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by #">#</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Destination">Destination</button></th>
+                <th scope="col" class="cell-tight">Protocol</th>
+                <th scope="col" class="cell-tight">Port</th>
+                <th scope="col" class="cell-tight">Action</th>
+                <th scope="col" class="cell-tight">Enabled</th>
+                <th scope="col">Actions</th>
             </tr>
         </thead>
         <tbody>
             {% for r in rules %}
             <tr>
-                <td class="cell-tight muted">{{ r.id }}</td>
-                <td class="cell-tight"><code>{{ r.dst_cidr }}</code></td>
-                <td class="cell-tight">{{ r.proto }}</td>
-                <td class="cell-tight">{{ r.dport or "—" }}</td>
-                <td class="cell-tight">
+                <td data-label="Rule" class="cell-tight muted">{{ r.id }}</td>
+                <td data-label="Destination" class="cell-tight"><code>{{ r.dst_cidr }}</code></td>
+                <td data-label="Protocol" class="cell-tight">{{ r.proto }}</td>
+                <td data-label="Port" class="cell-tight">{{ r.dport or "—" }}</td>
+                <td data-label="Action" class="cell-tight">
                     {% if r.action == 'accept' %}
                         <span class="badge badge-ok">accept</span>
                     {% else %}
                         <span class="badge badge-err">drop</span>
                     {% endif %}
                 </td>
-                <td class="cell-tight">
+                <td data-label="Enabled" class="cell-tight">
                     <form method="post" action="/acl/{{ r.id }}/toggle" class="toggle-form">
-                        <button type="submit" class="switch {{ 'on' if r.enabled }}"
+                        <button type="submit" class="switch {{ 'on' if r.enabled }}" role="switch" aria-checked="{{ 'true' if r.enabled else 'false' }}"
                                 aria-label="toggle rule"
                                 title="{{ 'active' if r.enabled else 'paused' }}"></button>
                     </form>
                 </td>
-                <td class="cell-tight" style="text-align:right">
+                <td data-label="Actions" data-wide class="cell-tight">
                     <form method="post" action="/acl/{{ r.id }}/delete"
-                          onsubmit="return panelConfirm(this, 'Delete this rule?')">
-                        <button class="btn-sm btn-danger" type="submit" title="Delete">✕</button>
+                          data-confirm="Delete this rule?">
+                        <button class="btn-sm btn-danger" type="submit">Delete</button>
                     </form>
                 </td>
             </tr>

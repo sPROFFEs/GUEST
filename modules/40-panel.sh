@@ -13,7 +13,7 @@ DB_PATH=/var/lib/gateway/db.sqlite
 
 # --- copy panel source into place (so we can update by re-running install) ---
 install -d -m 0755 "$INSTALL_DIR"
-rsync -a --delete "${REPO_ROOT}/panel/" "${INSTALL_DIR}/"
+rsync -a --delete --exclude '/venv/' "${REPO_ROOT}/panel/" "${INSTALL_DIR}/"
 chown -R gateway:gateway "$INSTALL_DIR"
 
 # Stash the active gateway.toml where the panel can find it. The panel only
@@ -133,6 +133,7 @@ Description=Gateway: scan internal LAN hosts (one-shot)
 Type=oneshot
 User=gateway
 Group=gateway
+WorkingDirectory=${INSTALL_DIR}
 Environment=GATEWAY_DB=${DB_PATH}
 Environment=GATEWAY_TOML=/etc/gateway/gateway.toml
 ExecStart=${INSTALL_DIR}/venv/bin/python -m app.cli scan

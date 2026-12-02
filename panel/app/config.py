@@ -36,6 +36,7 @@ class Config:
     nft_panel_fragment: Path = Path("/etc/nftables.d/50-panel.nft")
     dnsmasq_hosts: Path = Path("/etc/dnsmasq.d/gateway-hosts.conf")
     wg_show_cmd: tuple = ("wg", "show", "wg0", "dump")
+    wg_dashboard_port: int = 10086
 
 
 def load() -> Config:
@@ -65,4 +66,5 @@ def load() -> Config:
         dhcp_range=t["dhcp"]["range"],
         tor_trans_port=int(t.get("tor", {}).get("trans_port", 9040)),
         tor_dns_port=int(t.get("tor", {}).get("dns_port", 5353)),
+        wg_dashboard_port=int(t.get("panel", {}).get("wgd_bind_port", 10086)),
     )

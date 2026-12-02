@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +19,10 @@ PROC_NET_DEV = Path("/proc/net/dev")
 def proc_totals() -> dict[str, dict[str, int]]:
     """Parse /proc/net/dev. Returns {iface: {rx_bytes, tx_bytes}}."""
     out: dict[str, dict[str, int]] = {}
-    if not PROC_NET_DEV.exists():
+    try:
+        text = PROC_NET_DEV.read_text()
+    except OSError:
         return out
-    text = PROC_NET_DEV.read_text()
     for line in text.splitlines()[2:]:
         if ":" not in line:
             continue
@@ -69,3 +72,13 @@ def vnstat_hourly(iface: str, hours: int = 24) -> list[dict[str, Any]]:
             "tx": int(s.get("tx", 0)),
         })
     return out
+
+
+@lru_cache(maxsize=12)
+def _history_in_window(iface: str, window: int) -> list[dict[str, Any]]:
+    return vnstat_hourly(iface)
+
+
+def recent_history(iface: str) -> list[dict[str, Any]]:
+    """Reuse hourly samples during short bursts of dashboard requests."""
+    return _history_in_window(iface, int(time.monotonic() // 30))

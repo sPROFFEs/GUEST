@@ -1,32 +1,26 @@
 {% extends "base.html" %}
-{% block title %}users{% endblock %}
+{% block title %}Users{% endblock %}
 {% block content %}
 
 <div class="page-header">
     <div>
         <h1>Users</h1>
-        <p class="subtitle">Panel accounts. Everyone is admin for now.</p>
+        <p class="subtitle">Manage administrator accounts and reset access credentials.</p>
     </div>
 </div>
 
-{% if users_flash %}
-<div class="banner {{ 'banner-error' if users_flash[0] == 'error' else 'banner-ok' }}">
-    <span>{{ users_flash[1] }}</span>
-</div>
-{% endif %}
-
 <article class="card">
-    <header>Add user</header>
+    <header><h2>Add user</h2></header>
     <div class="body">
         <form method="post" action="/users">
             <div class="form-grid">
                 <label>Username
                     <input name="username" placeholder="alice" required
-                           pattern="[a-zA-Z][a-zA-Z0-9_-]{1,31}"
+                           pattern="[a-zA-Z][a-zA-Z0-9_\-]{1,31}"
                            title="2–32 chars, start with a letter, then letters/digits/_/-">
                 </label>
                 <label>Initial password
-                    <input name="password" type="password" minlength="10" required>
+                    <input name="password" type="password" autocomplete="new-password" minlength="10" required>
                     <small class="muted">Minimum 10 characters.</small>
                 </label>
             </div>
@@ -39,35 +33,35 @@
 
 <article class="card">
     <header><span>{{ users|length }} user{{ "s" if users|length != 1 }}</span></header>
-    <div class="table-wrap">
-    <table class="data">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Users">
+    <table class="data responsive-data">
         <thead>
             <tr>
-                <th class="sortable" onclick="sortTable(this)">Username</th>
-                <th class="sortable" onclick="sortTable(this)">Role</th>
-                <th class="sortable" onclick="sortTable(this)">Created</th>
-                <th></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Username">Username</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Role">Role</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Created">Created</button></th>
+                <th scope="col">Actions</th>
             </tr>
         </thead>
         <tbody>
             {% for u in users %}
             <tr>
-                <td>
+                <td data-label="Username">
                     {{ u.username }}
-                    {% if u.username == user %}<span class="badge badge-info" style="margin-left:.4rem">you</span>{% endif %}
+                    {% if u.username == user %}<span class="badge badge-info">you</span>{% endif %}
                 </td>
-                <td>{{ u.role }}</td>
-                <td class="muted" style="font-size:.82rem">{{ u.created_at }}</td>
-                <td class="cell-tight" style="text-align:right">
-                    <div class="btn-row" style="justify-content:flex-end;display:flex">
+                <td data-label="Role">{{ u.role }}</td>
+                <td data-label="Created" class="muted">{{ u.created_at }}</td>
+                <td data-label="Actions" data-wide class="cell-tight">
+                    <div class="btn-row">
                         <form method="post" action="/users/{{ u.username }}/reset-password"
-                              onsubmit="return panelConfirm(this, 'Reset password for {{ u.username }}? A one-shot password will be shown after.')">
-                            <button class="btn-sm secondary outline" type="submit">Reset password</button>
+                              data-confirm="Reset password for {{ u.username }}? A one-shot password will be shown after.">
+                            <button class="btn-sm secondary" type="submit">Reset password</button>
                         </form>
                         {% if u.username != user %}
                         <form method="post" action="/users/{{ u.username }}/delete"
-                              onsubmit="return panelConfirm(this, 'Delete user {{ u.username }}?')">
-                            <button class="btn-sm btn-danger" type="submit" title="Delete">✕</button>
+                              data-confirm="Delete user {{ u.username }}?">
+                            <button class="btn-sm btn-danger" type="submit">Delete</button>
                         </form>
                         {% endif %}
                     </div>

@@ -64,7 +64,7 @@ def _release_lease(lan_iface: str, ip: str, mac: str) -> None:
 
 @router.get("/api/hosts")
 def api_list(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     rows = conn.execute("SELECT * FROM internal_hosts ORDER BY ip").fetchall()
     return {"hosts": [dict(r) for r in rows]}
 
@@ -73,7 +73,7 @@ def api_list(request: Request, user: str = Depends(require_user)):
 def scan_now(request: Request, user: str = Depends(require_user)):
     """Run the scanner inline (no waiting for the systemd timer)."""
     from app.services.scanner import scan, upsert_into_db
-    conn = request.app.state.db
+    conn = request.state.db
     cfg = request.app.state.cfg
     discoveries = scan(cfg.lan_iface)
     with dbmod.transaction(conn):
@@ -93,7 +93,7 @@ def create(
     mac = _normalize_mac(mac)
     ip = _normalize_ipv4(ip)
     hostname = _normalize_hostname(hostname)
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute(
             "INSERT INTO internal_hosts(mac, ip, hostname, static, last_seen) "
@@ -111,7 +111,7 @@ def toggle(mac: str, field: str = Form(...), request: Request = None, user: str 
     if field not in {"blocked", "tor_routed", "static"}:
         raise HTTPException(400, "bad field")
     mac = _normalize_mac(mac)
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute(
             f"UPDATE internal_hosts SET {field} = 1 - {field} WHERE mac=?",
@@ -126,7 +126,7 @@ def toggle(mac: str, field: str = Form(...), request: Request = None, user: str 
 def set_ip(mac: str, ip: str = Form(...), request: Request = None, user: str = Depends(require_user)):
     mac = _normalize_mac(mac)
     ip = _normalize_ipv4(ip)
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute(
             "UPDATE internal_hosts SET ip=?, static=1 WHERE mac=?",
@@ -139,7 +139,7 @@ def set_ip(mac: str, ip: str = Form(...), request: Request = None, user: str = D
 
 @router.post("/hosts/{mac}/delete")
 def delete(mac: str, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     cfg = request.app.state.cfg
     mac = _normalize_mac(mac)
 
@@ -159,34 +159,31 @@ def delete(mac: str, request: Request, user: str = Depends(require_user)):
 
 @router.post("/hosts/reset")
 def reset_lan_state(request: Request, user: str = Depends(require_user)):
-    """Hard wipe of LAN-side state: drops every internal_hosts row, truncates
-    the dnsmasq lease file and our static-reservations file, and bounces
-    dnsmasq. Intended for "I just cloned this VM and want a clean slate".
+    """Clear LAN discovery and DHCP state."""
+    app = request.app.state
+    response = RedirectResponse(url="/hosts", status_code=303)
+    if not app.network_lock.acquire(blocking=False):
+        app.flashes.set(request, "/hosts", "error", "A network operation is in progress. Try again when it finishes.")
+        return response
 
-    Does NOT touch peer ACLs, peer metadata, lan_egress rules, or audit log."""
-    conn = request.app.state.db
-
-    with dbmod.transaction(conn):
-        n = conn.execute("SELECT COUNT(*) AS c FROM internal_hosts").fetchone()["c"]
-        conn.execute("DELETE FROM internal_hosts")
-        dbmod.mark_dirty(conn)
-        dbmod.audit(
-            conn, user, "host.reset",
-            detail=f"wiped {n} hosts, leases, and reservations",
-        )
-
-    # Stop dnsmasq, truncate state files, restart. If the helper is missing
-    # (older install before this feature), fall back to a manual best-effort.
+    conn = request.state.db
     try:
-        subprocess.run(
-            ["sudo", "/usr/local/sbin/gateway-lan-reset"],
-            check=True, capture_output=True, timeout=10,
-        )
-    except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        log.warning("gateway-lan-reset wrapper failed: %s", e)
-        request.app.state.last_error = (
-            "Reset wiped the database, but could not bounce dnsmasq cleanly. "
-            "Run `sudo systemctl restart dnsmasq` from the VM."
-        )
+        try:
+            subprocess.run(
+                ["sudo", "-n", "/usr/local/sbin/gateway-lan-reset"],
+                check=True, capture_output=True, timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("LAN reset failed: %s", exc)
+            dbmod.audit(conn, user, "host.reset_fail", detail=str(exc)[:500])
+            app.flashes.set(request, "/hosts", "error", "DHCP reset failed. Check dnsmasq before retrying.")
+            return response
 
-    return RedirectResponse(url="/hosts", status_code=303)
+        with dbmod.transaction(conn):
+            deleted = conn.execute("DELETE FROM internal_hosts").rowcount
+            dbmod.mark_dirty(conn)
+            dbmod.audit(conn, user, "host.reset", detail=f"cleared {deleted} hosts, leases, and reservations")
+        app.flashes.set(request, "/hosts", "ok", "LAN hosts, leases, and reservations cleared.")
+        return response
+    finally:
+        app.network_lock.release()

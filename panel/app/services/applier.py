@@ -1,9 +1,11 @@
 """Render config from DB and reload services. Atomic, validated."""
 from __future__ import annotations
 
+import logging
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Tuple
@@ -12,6 +14,8 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from app.config import Config
 from app import db as dbmod
+
+log = logging.getLogger("gateway.apply")
 
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates_cfg"
@@ -49,7 +53,7 @@ def _peer_ips_for(pubkey: str, allowed_ips_by_pk: dict) -> list[str]:
 def render(conn: sqlite3.Connection, cfg: Config) -> Tuple[str, str]:
     """Render nft fragment + dnsmasq hosts file as strings."""
     from app.services.wg_sync import list_peers
-    peers = list_peers(cfg.wg_show_cmd)
+    peers = list_peers(cfg.wg_show_cmd, fail_on_timeout=True)
     allowed_by_pk = {p.pubkey: p.allowed_ips for p in peers}
 
     meta = _peers_meta(conn)
@@ -79,7 +83,7 @@ def render(conn: sqlite3.Connection, cfg: Config) -> Tuple[str, str]:
     acls = []
     for r in conn.execute(
         "SELECT peer_pubkey, dst_cidr, proto, dport, action "
-        "FROM acl_rules WHERE enabled=1"
+        "FROM acl_rules WHERE enabled=1 ORDER BY id"
     ).fetchall():
         ips = _peer_ips_for(r["peer_pubkey"], allowed_by_pk)
         for ip in ips:
@@ -120,116 +124,104 @@ def render(conn: sqlite3.Connection, cfg: Config) -> Tuple[str, str]:
 
 
 def _snapshot(cfg: Config) -> Path:
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    snap = cfg.snapshots_dir / ts
-    snap.mkdir(parents=True, exist_ok=True)
+    cfg.snapshots_dir.mkdir(parents=True, exist_ok=True)
+    snap = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=cfg.snapshots_dir))
     for src in (cfg.nft_panel_fragment, cfg.dnsmasq_hosts):
         if src.exists():
             shutil.copy2(src, snap / src.name)
     return snap
 
 
-def _write_via_sudo(staged: Path, dst: Path) -> None:
-    # The sudoers drop-in lets us install files from /var/lib/gateway/render/.
-    subprocess.run(
-        ["sudo", "/usr/bin/install", "-m", "0644", str(staged), str(dst)],
-        check=True,
+def _sudo(*args: str, check: bool = True, timeout: int = 15) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["sudo", "-n", *args], check=check, capture_output=True, text=True, timeout=timeout,
     )
+
+
+def _write_via_sudo(staged: Path, dst: Path) -> None:
+    _sudo("/usr/bin/install", "-m", "0644", str(staged), str(dst))
+
+
+def _reload(cfg: Config, dhcp_enabled: bool) -> None:
+    _sudo("/usr/sbin/nft", "-f", str(cfg.nft_main))
+    if dhcp_enabled:
+        _sudo("/usr/bin/systemctl", "restart", "dnsmasq", timeout=45)
+
+
+def _error_message(exc: Exception) -> str:
+    stderr = getattr(exc, "stderr", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    return (stderr or str(exc)).strip()
 
 
 def apply(conn: sqlite3.Connection, cfg: Config, actor: str) -> None:
-    """Render config from DB, validate, swap, reload. Rolls back on failure.
-
-    Failure modes (in order of likelihood):
-      A. Render produced syntactically invalid nft (caught by standalone -c).
-         → nothing touched, raise.
-      B. Render is valid alone but the merged ruleset fails (caught by full -c).
-         → nothing touched, raise.
-      C. Apply succeeded but reload threw an unexpected error after the swap.
-         → restore from snapshot, reload again, raise.
-    """
-    import logging
-    log = logging.getLogger("gateway.apply")
-
-    nft_text, dnsmasq_text = render(conn, cfg)
-
-    cfg.render_dir.mkdir(parents=True, exist_ok=True)
-    nft_staged = cfg.render_dir / "50-panel.nft.new"
-    dns_staged = cfg.render_dir / "gateway-hosts.conf.new"
-    nft_staged.write_text(nft_text)
-    dns_staged.write_text(dnsmasq_text)
-
-    # --- (A) Standalone syntax check on the rendered fragment ------------
-    # Best-effort: catches obvious render mistakes (bad CIDR, malformed
-    # rule) BEFORE we touch /etc/nftables.d/. If the pre-check itself can't
-    # run (e.g. older sudoers without the wildcard for staged paths, or nft
-    # rejecting an isolated fragment that references an existing chain), we
-    # log and continue — the full ruleset validate post-swap is the real
-    # safety net.
-    pre = subprocess.run(
-        ["sudo", "/usr/sbin/nft", "-c", "-f", str(nft_staged)],
-        capture_output=True, text=True,
+    """Apply one DB snapshot and keep any concurrent edits pending."""
+    files = (
+        (cfg.render_dir / "50-panel.nft.new", cfg.nft_panel_fragment),
+        (cfg.render_dir / "gateway-hosts.conf.new", cfg.dnsmasq_hosts),
     )
-    if pre.returncode != 0:
-        stderr = (pre.stderr or pre.stdout or "").strip()
-        looks_like_perm = (
-            "password is required" in stderr
-            or "a terminal is required" in stderr
-            or "not allowed" in stderr.lower()
-        )
-        looks_like_render_bug = (
-            "syntax error" in stderr.lower()
-            or "Error: " in stderr
-        )
-        if looks_like_render_bug and not looks_like_perm:
-            log.warning("apply pre-check rejected the render: %s", stderr)
-            dbmod.audit(conn, actor, "apply.fail", detail=("[pre-check] " + stderr)[:500])
-            raise ApplyError(f"Pre-check failed (nothing changed): {stderr}")
-        log.info("apply pre-check skipped: %s", stderr[:200])
-
-    snap = _snapshot(cfg)
+    snap = None
+    touched = []
     try:
-        # --- swap into production ---
-        _write_via_sudo(nft_staged, cfg.nft_panel_fragment)
-        _write_via_sudo(dns_staged, cfg.dnsmasq_hosts)
+        # Put the watermark and render queries in the same read snapshot.
+        # Concurrent writes can proceed in WAL mode during service reloads.
+        with dbmod.transaction(conn):
+            watermark = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
+            contents = render(conn, cfg)
+            dhcp_enabled = dbmod.get_setting(conn, "dhcp_enabled", "true") == "true"
 
-        # --- (B) full-ruleset validate + (C) actual reload ---
-        subprocess.run(
-            ["sudo", "/usr/sbin/nft", "-c", "-f", "/etc/nftables.conf"],
-            check=True, capture_output=True, text=True,
-        )
-        subprocess.run(
-            ["sudo", "/usr/sbin/nft", "-f", "/etc/nftables.conf"],
-            check=True, capture_output=True, text=True,
-        )
-        subprocess.run(
-            ["sudo", "/usr/bin/systemctl", "restart", "dnsmasq"],
-            check=True, capture_output=True, text=True,
-        )
-    except subprocess.CalledProcessError as e:
-        msg = (e.stderr or e.stdout or str(e)).strip()
-        log.error("apply failed post-swap, rolling back: %s", msg)
-        # restore each saved file (snapshot may be empty if first run).
-        # We copy the snapshot into the render dir first so the sudo install
-        # rule only ever sees the fixed staged path -- sudoers can't allow
-        # snapshot paths directly because sudo-rs forbids wildcards.
-        for name, staged_name, target in (
-            ("50-panel.nft", "50-panel.nft.new", cfg.nft_panel_fragment),
-            ("gateway-hosts.conf", "gateway-hosts.conf.new", cfg.dnsmasq_hosts),
-        ):
-            saved = snap / name
-            if saved.exists():
-                staged = cfg.render_dir / staged_name
-                shutil.copy2(saved, staged)
+        cfg.render_dir.mkdir(parents=True, exist_ok=True)
+        for (staged, _), content in zip(files, contents):
+            staged.write_text(content)
+
+        pre = _sudo("/usr/sbin/nft", "-c", "-f", str(files[0][0]), check=False)
+        if pre.returncode and "syntax error" in pre.stderr.lower():
+            raise subprocess.CalledProcessError(pre.returncode, pre.args, stderr=pre.stderr)
+        if pre.returncode:
+            # Fragments can depend on the active ruleset. Validate the complete
+            # ruleset after staging the files on their final include paths.
+            log.info("Apply fragment pre-check: %s", pre.stderr.strip()[:500])
+
+        snap = _snapshot(cfg)
+        for staged, target in files:
+            touched.append((staged, target))
+            _write_via_sudo(staged, target)
+        _sudo("/usr/sbin/nft", "-c", "-f", str(cfg.nft_main))
+        _reload(cfg, dhcp_enabled)
+    except (OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        message = _error_message(exc)
+        rollback_failed = False
+        for staged, target in touched:
+            try:
+                saved = snap / target.name
+                if saved.exists():
+                    shutil.copy2(saved, staged)
+                else:
+                    # An empty include is equivalent to an absent include and
+                    # uses the same fixed install command from existing sudoers.
+                    staged.write_text("")
                 _write_via_sudo(staged, target)
-        # best-effort reload; don't mask the original error
-        subprocess.run(["sudo", "/usr/sbin/nft", "-f", "/etc/nftables.conf"],
-                       check=False, capture_output=True)
-        subprocess.run(["sudo", "/usr/bin/systemctl", "restart", "dnsmasq"],
-                       check=False, capture_output=True)
-        dbmod.audit(conn, actor, "apply.fail", detail=("[post-swap] " + msg)[:500])
-        raise ApplyError(msg) from e
+            except (OSError, subprocess.SubprocessError):
+                log.exception("Could not restore %s", target)
+                rollback_failed = True
+        if touched:
+            try:
+                _reload(cfg, dhcp_enabled)
+            except (OSError, subprocess.SubprocessError):
+                log.exception("Could not reload restored configuration")
+                rollback_failed = True
+        if rollback_failed:
+            message += f" Automatic rollback was incomplete. Snapshot: {snap}."
+        elif touched:
+            message += " The previous configuration was restored."
+        log.warning("Apply failed: %s", message)
+        dbmod.audit(conn, actor, "apply.fail", detail=message[:500])
+        raise ApplyError(message) from exc
 
-    log.info("apply ok, snapshot=%s", snap)
-    dbmod.audit(conn, actor, "apply.ok", target=str(snap))
-    dbmod.mark_clean(conn)
+    with dbmod.transaction(conn, immediate=True):
+        dbmod.audit(conn, actor, "apply.ok", target=str(snap))
+        dbmod.set_setting(conn, "applied_audit_id", str(watermark))
+        if dbmod.pending_count(conn, after=watermark) == 0:
+            dbmod.mark_clean(conn)
+    log.info("Apply completed, snapshot=%s", snap)

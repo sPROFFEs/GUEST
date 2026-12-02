@@ -1,56 +1,101 @@
 """FastAPI entry point."""
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
+from threading import Lock
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
 from app import auth, config, db as dbmod
 from app.routers import account, acl, auth_views, hosts, lan_egress, peers, settings, users, views
+from app.util import safe_redirect_back
 
 
 _MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
+_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme in {"http", "https"} and parts.hostname and parts.username is None:
+            return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        pass
+    return None
+
+
+def _same_origin_write(request: Request) -> bool:
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return True
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        return False
+    source = request.headers.get("origin", request.headers.get("referer"))
+    if source is None:
+        # CLI clients and existing scripts do not send browser origin headers.
+        return True
+    target = _origin(str(request.url))
+    return target is not None and _origin(source) == target
 
 
 def create_app() -> FastAPI:
     cfg = config.load()
-
-    # Apply pending migrations idempotently on every boot so a panel rsync +
-    # restart is enough to pick up new tables — no full re-run of module 40.
     dbmod.init_db(cfg.db_path, _MIGRATIONS)
+    with closing(dbmod.connect(cfg.db_path)) as conn:
+        sessions = auth.SessionManager.from_db(conn)
 
-    app = FastAPI(title="Gateway Panel", docs_url=None, redoc_url=None)
+    def request_db(request: Request):
+        with closing(dbmod.connect(cfg.db_path)) as conn:
+            request.state.db = conn
+            yield
+
+    app = FastAPI(title="Gateway Panel", docs_url=None, redoc_url=None,
+                  dependencies=[Depends(request_db)])
     app.state.cfg = cfg
-    app.state.db = dbmod.connect(cfg.db_path)
-
-    # Sessions
-    secret = auth.get_or_create_session_secret(app.state.db)
-    app.state.sessions = auth.SessionManager(secret)
+    app.state.sessions = sessions
+    app.state.flashes = auth.SessionFlashes()
+    app.state.login_gate = auth.LoginGate()
+    app.state.network_lock = Lock()
     app.state.last_error = None
 
-    # Static + routers
-    static_dir = Path(__file__).resolve().parent / "web" / "static"
-    if static_dir.exists():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+    @app.middleware("http")
+    async def protect_panel(request: Request, call_next):
+        if _same_origin_write(request):
+            response = await call_next(request)
+        else:
+            response = PlainTextResponse("Cross-origin request rejected.", status_code=403)
+        if not request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = _CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "same-origin"
+        return response
 
-    app.include_router(auth_views.router)
-    app.include_router(views.router)
-    app.include_router(peers.router)
-    app.include_router(acl.router)
-    app.include_router(hosts.router)
-    app.include_router(settings.router)
-    app.include_router(account.router)
-    app.include_router(lan_egress.router)
-    app.include_router(users.router)
+    app.mount("/static", StaticFiles(directory=Path(__file__).resolve().parent / "web" / "static"),
+              name="static")
+    for router in (auth_views, views, peers, acl, hosts, settings, account, lan_egress, users):
+        app.include_router(router.router)
 
     @app.exception_handler(HTTPException)
-    async def _401(request: Request, exc: HTTPException):
+    async def handle_http_error(request: Request, exc: HTTPException):
         if exc.status_code == 401 and not request.url.path.startswith("/api/"):
             return RedirectResponse(url="/login", status_code=303)
-        raise exc
+        if exc.status_code == 400 and request.method == "POST" and "text/html" in request.headers.get("accept", ""):
+            return views.templates.TemplateResponse(request, "form_error.html", {
+                "message": exc.detail,
+                "back": safe_redirect_back(request),
+            }, status_code=400)
+        return await http_exception_handler(request, exc)
 
     return app
 

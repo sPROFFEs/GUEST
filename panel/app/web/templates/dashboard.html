@@ -1,22 +1,21 @@
 {% extends "base.html" %}
-{% block title %}overview{% endblock %}
+{% block title %}Overview{% endblock %}
 {% block content %}
 
 <div class="page-header">
     <div>
-        <h1>Welcome back, {{ user }}</h1>
-        <p class="subtitle">Live state of <code>{{ gateway_name }}</code> at a glance.</p>
+        <h1>Gateway overview</h1>
+        <p class="subtitle">Review network activity, service health, and pending policy changes.</p>
     </div>
 </div>
 
-<!-- ===== stat cards ===== -->
 <div class="stats-grid">
     <div class="stat">
         <div class="stat-icon cyan">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         </div>
         <div class="stat-value">{{ stats.peers_total }}</div>
-        <div class="stat-label">WG peers</div>
+        <div class="stat-label"><a href="/peers">WireGuard peers</a></div>
         <div class="stat-delta {{ 'up' if stats.peers_online > 0 else '' }}">
             {{ stats.peers_online }} online · {{ stats.peers_total - stats.peers_online }} idle
         </div>
@@ -27,7 +26,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
         </div>
         <div class="stat-value">{{ stats.hosts_total }}</div>
-        <div class="stat-label">Internal hosts</div>
+        <div class="stat-label"><a href="/hosts">Internal hosts</a></div>
         <div class="stat-delta">{{ stats.hosts_reserved }} reserved / {{ stats.hosts_total - stats.hosts_reserved }} dynamic</div>
     </div>
 
@@ -36,8 +35,8 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
         </div>
         <div class="stat-value">{{ stats.acl_rules }}</div>
-        <div class="stat-label">Active peer ACLs</div>
-        <div class="stat-delta">{{ stats.egress_rules }} LAN egress allows</div>
+        <div class="stat-label"><a href="/peers">Enabled peer ACLs</a></div>
+        <div class="stat-delta"><a href="/lan-egress">{{ stats.egress_rules }} LAN egress rules</a></div>
     </div>
 
     <div class="stat">
@@ -52,10 +51,9 @@
     </div>
 </div>
 
-<!-- ===== row 1 ===== -->
 <div class="dashboard-split">
     <article class="card">
-        <header>Network identity</header>
+        <header><h2>Network identity</h2></header>
         <div class="body">
             <dl class="kv">
                 <dt>WAN iface</dt>     <dd><code>{{ wan_iface }}</code></dd>
@@ -67,14 +65,14 @@
     </article>
 
     <article class="card">
-        <header>Service status</header>
+        <header><h2>Service status</h2></header>
         <div class="body flush">
             <table class="data">
                 <tbody>
                 {% for svc, state in services.items() %}
                     <tr>
                         <td>{{ svc }}</td>
-                        <td style="text-align:right">
+                        <td>
                             {% if state == 'active' %}
                                 <span class="badge badge-ok">running</span>
                             {% elif state == 'inactive' %}
@@ -93,9 +91,8 @@
     </article>
 </div>
 
-<!-- ===== traffic ===== -->
 <article class="card">
-    <header>Interface traffic</header>
+    <header><h2>Interface traffic</h2></header>
     <div class="body">
         {% if not iface_cards %}
         <div class="empty">
@@ -112,11 +109,12 @@
         <div class="traffic-iface">
             <div class="iname"><code>{{ ic.name }}</code></div>
             <div class="totals">
-                ↓ {{ ic.rx_total | filesizeformat }} &nbsp;&nbsp; ↑ {{ ic.tx_total | filesizeformat }}
+                RX {{ ic.rx_total | filesizeformat }} · TX {{ ic.tx_total | filesizeformat }}
             </div>
             {% if ic.has_history %}
             <svg class="spark" viewBox="0 0 240 36" preserveAspectRatio="none"
-                 data-sparkline data-points="{{ ic.rx_series }}" data-color="#6aa2ff"></svg>
+                 role="img" aria-label="Received traffic over the last 24 hours on {{ ic.name }}"
+                 data-sparkline data-points="{{ ic.rx_series }}"></svg>
             {% else %}
             <div class="muted traffic-empty-note">
                 No history (install monitoring module for charts).
@@ -128,10 +126,9 @@
     </div>
 </article>
 
-<!-- ===== tor health (conditional) ===== -->
 {% if tor_checks %}
 <article class="card">
-    <header>Tor pipeline health</header>
+    <header><h2>Tor pipeline health</h2></header>
     <div class="body">
         <p class="muted note">
             For traffic from a peer or host to actually go through Tor, every check
@@ -161,23 +158,10 @@
 </article>
 {% endif %}
 
-<!-- ===== module toggles ===== -->
 <article class="card">
-    <header>Module toggles</header>
+    <header><h2>Service controls</h2></header>
     <div class="body">
-        <p class="muted note">
-            Service-level on/off. Firewall rule changes still need an explicit
-            <strong>Apply</strong> from the topbar.
-        </p>
-        <div class="toggle-grid compact">
-            {% for key, value in settings.items() %}
-            <form method="post" action="/settings/toggle" class="toggle-form">
-                <input type="hidden" name="key" value="{{ key }}">
-                <button type="submit" class="switch {{ 'on' if value }}" aria-label="toggle {{ key }}"></button>
-                <span>{{ key.replace('_enabled','').upper() }}</span>
-            </form>
-            {% endfor %}
-        </div>
+        {% include "service_controls.html" %}
     </div>
 </article>
 

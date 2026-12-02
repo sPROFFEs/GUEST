@@ -1,174 +1,129 @@
-// Tiny vanilla helpers used across the panel. Loaded from base.html.
-(function () {
-    "use strict";
+"use strict";
 
-    /* ----------- Confirm modal ----------- */
-    // Replaces native confirm(). Use as:
-    //   <form onsubmit="return panelConfirm(this, 'Delete this rule?')">
-    window.panelConfirm = function (form, message) {
-        const dlg = document.getElementById("confirm-modal");
-        if (!dlg) return window.confirm(message);  // graceful fallback
-        document.getElementById("confirm-modal-msg").textContent = message;
-        const ok = document.getElementById("confirm-modal-ok");
-        const cancel = document.getElementById("confirm-modal-cancel");
-        const close = () => dlg.close();
-        ok.onclick = () => { close(); form.submit(); };
-        cancel.onclick = close;
-        dlg.showModal();
-        return false;  // suppress the original submit
-    };
+const menu = document.querySelector(".menu-btn");
+if (menu) {
+    menu.hidden = false;
+    menu.addEventListener("click", () => {
+        menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
+    });
+}
 
-    /* ----------- Sortable tables ----------- */
-    // <th class="sortable" onclick="sortTable(this)">…</th>
-    // Auto-detects numeric vs text columns; toggles asc/desc on repeated clicks.
-    window.sortTable = function (th) {
-        const table = th.closest("table");
-        if (!table || !table.tBodies[0]) return;
-        const tbody = table.tBodies[0];
-        const headers = Array.from(th.parentNode.children);
-        const idx = headers.indexOf(th);
-        const asc = !th.classList.contains("sort-asc");
-        const rows = Array.from(tbody.rows);
+const dialog = document.getElementById("confirm-modal");
+const scrollKey = "panel_scroll:" + location.pathname;
+let confirmedForm;
 
-        const num = (v) => {
-            const n = parseFloat(String(v).replace(/[^\d.\-]/g, ""));
-            return isNaN(n) ? null : n;
-        };
-        rows.sort((a, b) => {
-            const av = (a.cells[idx]?.innerText || "").trim();
-            const bv = (b.cells[idx]?.innerText || "").trim();
-            const an = num(av), bn = num(bv);
-            if (an !== null && bn !== null) return asc ? an - bn : bn - an;
-            return asc ? av.localeCompare(bv, undefined, {numeric:true}) :
-                         bv.localeCompare(av, undefined, {numeric:true});
-        });
-        rows.forEach(r => tbody.appendChild(r));
-        headers.forEach(h => h.classList.remove("sort-asc","sort-desc"));
-        th.classList.add(asc ? "sort-asc" : "sort-desc");
-    };
-
-    /* ----------- Inline validation ----------- */
-    // Bare-IP or CIDR. Empty input is allowed (the form's `required` attribute
-    // handles emptiness). Sets customValidity so the browser shows the message.
-    window.validateCIDR = function (input) {
-        const v = (input.value || "").trim();
-        if (!v) { input.setCustomValidity(""); return; }
-        const re = /^(\d{1,3}\.){3}\d{1,3}(\/(3[0-2]|[12]?\d))?$/;
-        const parts = v.split("/")[0].split(".");
-        const okOctets = parts.length === 4 && parts.every(p => +p >= 0 && +p <= 255);
-        if (!re.test(v) || !okOctets) {
-            input.setCustomValidity("Use a single IP (192.168.100.211) or a CIDR (192.168.100.0/24).");
-        } else {
-            input.setCustomValidity("");
+if (dialog?.showModal) {
+    document.getElementById("confirm-modal-cancel").addEventListener("click", () => dialog.close());
+    document.getElementById("confirm-modal-ok").addEventListener("click", () => {
+        const form = confirmedForm;
+        dialog.close();
+        form.requestSubmit();
+    });
+    dialog.addEventListener("close", () => { confirmedForm = undefined; });
+}
+document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (form.method !== "post") return;
+    if (form.dataset.confirm && form !== confirmedForm) {
+        if (dialog?.showModal) {
+            event.preventDefault();
+            confirmedForm = form;
+            document.getElementById("confirm-modal-msg").textContent = form.dataset.confirm;
+            dialog.showModal();
+            return;
         }
-    };
-
-    window.validatePort = function (input) {
-        const v = (input.value || "").trim();
-        if (!v) { input.setCustomValidity(""); return; }
-        const n = parseInt(v, 10);
-        if (!/^\d+$/.test(v) || n < 1 || n > 65535) {
-            input.setCustomValidity("Port must be 1–65535.");
-        } else {
-            input.setCustomValidity("");
+        if (!window.confirm(form.dataset.confirm)) {
+            event.preventDefault();
+            return;
         }
-    };
-
-    /* ----------- Sparkline (inline SVG) ----------- */
-    // Renders a polyline into <svg data-sparkline data-points="1,2,3,4">.
-    // Run on DOMContentLoaded.
-    function drawSparkline(svg) {
-        const raw = (svg.getAttribute("data-points") || "").trim();
-        if (!raw) return;
-        const pts = raw.split(",").map(parseFloat).filter(n => !isNaN(n));
-        if (pts.length < 2) return;
-        const w = svg.viewBox.baseVal.width  || 200;
-        const h = svg.viewBox.baseVal.height || 40;
-        const max = Math.max(...pts, 1);
-        const min = Math.min(...pts, 0);
-        const range = (max - min) || 1;
-        const stepX = w / (pts.length - 1);
-        const coords = pts.map((v, i) => `${(i*stepX).toFixed(2)},${(h - ((v - min)/range)*h).toFixed(2)}`).join(" ");
-        const ns = "http://www.w3.org/2000/svg";
-        const poly = document.createElementNS(ns, "polyline");
-        poly.setAttribute("points", coords);
-        poly.setAttribute("fill", "none");
-        poly.setAttribute("stroke", svg.getAttribute("data-color") || "#5b9cff");
-        poly.setAttribute("stroke-width", "1.5");
-        svg.appendChild(poly);
-        // Filled area under the line, very subtle.
-        const area = document.createElementNS(ns, "polyline");
-        area.setAttribute("points", `0,${h} ${coords} ${w},${h}`);
-        area.setAttribute("fill", svg.getAttribute("data-color") || "#5b9cff");
-        area.setAttribute("opacity", "0.12");
-        area.setAttribute("stroke", "none");
-        svg.insertBefore(area, poly);
     }
+    try { sessionStorage.setItem(scrollKey, String(window.scrollY)); } catch {}
+    if (event.submitter && !event.submitter.name) event.submitter.disabled = true;
+});
+try {
+    const previous = sessionStorage.getItem(scrollKey);
+    if (previous !== null) {
+        window.scrollTo(0, Number(previous));
+        sessionStorage.removeItem(scrollKey);
+    }
+} catch {}
 
-    document.addEventListener("DOMContentLoaded", () => {
-        document.querySelectorAll("svg[data-sparkline]").forEach(drawSparkline);
-    });
-
-    /* ----------- Mobile sidebar toggle -----------
-     * Wires the topbar hamburger to collapse/expand the sidebar on narrow
-     * viewports. Above 1024px the sidebar is permanent and the button is
-     * hidden via CSS. */
-    document.addEventListener("DOMContentLoaded", () => {
-        const btn = document.querySelector(".menu-btn");
-        const app = document.querySelector(".app");
-        if (!btn || !app) return;
-        btn.removeAttribute("aria-hidden");
-        btn.setAttribute("role", "button");
-        btn.setAttribute("tabindex", "0");
-        btn.setAttribute("aria-label", "Toggle navigation");
-        btn.setAttribute("aria-expanded", "true");
-        // Collapsed by default on narrow viewports so the topbar isn't
-        // dominated by a tall sidebar on first paint.
-        const setCollapsed = (collapsed) => {
-            app.classList.toggle("nav-collapsed", collapsed);
-            btn.setAttribute("aria-expanded", String(!collapsed));
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+document.querySelectorAll("[data-sort]").forEach((button) => {
+    button.addEventListener("click", () => {
+        const header = button.closest("th");
+        const tbody = header.closest("table").tBodies[0];
+        const index = header.cellIndex;
+        const ascending = header.getAttribute("aria-sort") !== "ascending";
+        const value = (row) => {
+            const cell = row.cells[index];
+            return cell.dataset.sortValue ?? cell.querySelector("input")?.value ?? cell.textContent.trim();
         };
-        if (window.matchMedia("(max-width: 1024px)").matches) setCollapsed(true);
-        const toggle = () => setCollapsed(!app.classList.contains("nav-collapsed"));
-        btn.addEventListener("click", toggle);
-        btn.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
+        const sorted = Array.from(tbody.rows).sort((a, b) => {
+            const result = collator.compare(value(a), value(b));
+            return ascending ? result : -result;
         });
+        header.parentElement.querySelector("[aria-sort]")?.removeAttribute("aria-sort");
+        header.setAttribute("aria-sort", ascending ? "ascending" : "descending");
+        tbody.append(...sorted);
     });
+});
 
-    /* ----------- Confirm modal: Escape + backdrop click ----------- */
-    document.addEventListener("DOMContentLoaded", () => {
-        const dlg = document.getElementById("confirm-modal");
-        if (!dlg) return;
-        dlg.addEventListener("click", (e) => {
-            // Native dialog gives the dialog element itself as target on
-            // backdrop clicks; clicks inside <article> land elsewhere.
-            if (e.target === dlg) dlg.close();
-        });
-    });
-
-    /* ----------- Scroll restoration across form posts -----------
-     * The panel uses POST → 303 → GET redirects everywhere. Without help,
-     * every toggle / save / scan resets the scroll to the top. We stash the
-     * current scrollY before any POST submit and restore it once the next
-     * page loads at the same path.
-     */
-    const SCROLL_KEY = "panel_scroll:" + location.pathname;
-    document.addEventListener("submit", (e) => {
-        const f = e.target;
-        if (f && f.method && f.method.toLowerCase() === "post") {
-            try {
-                sessionStorage.setItem(SCROLL_KEY, String(window.scrollY));
-            } catch (_) { /* private mode etc — ignore */ }
+document.querySelectorAll("[data-validate]").forEach((input) => {
+    input.addEventListener("input", () => {
+        const value = input.value.trim();
+        const kind = input.dataset.validate;
+        let message = "";
+        if (value && kind === "port" && (!/^\d+$/.test(value) || +value < 1 || +value > 65535)) {
+            message = "Enter a port from 1 to 65535.";
         }
-    }, true);
-    document.addEventListener("DOMContentLoaded", () => {
-        try {
-            const y = sessionStorage.getItem(SCROLL_KEY);
-            if (y !== null) {
-                window.scrollTo({ top: parseInt(y, 10), behavior: "instant" });
-                sessionStorage.removeItem(SCROLL_KEY);
+        if (value && (kind === "ip" || kind === "cidr")) {
+            const [ip, prefix, extra] = value.split("/");
+            const octets = ip.split(".");
+            const validIp = octets.length === 4 && octets.every((n) => /^(0|[1-9]\d{0,2})$/.test(n) && +n <= 255);
+            const validPrefix = prefix === undefined || (kind === "cidr" && /^\d{1,2}$/.test(prefix) && +prefix <= 32);
+            if (!validIp || !validPrefix || extra !== undefined) {
+                message = kind === "ip" ? "Enter an IPv4 address." : "Enter an IPv4 address or subnet.";
             }
-        } catch (_) { /* ignore */ }
+        }
+        input.setCustomValidity(message);
     });
-})();
+});
+
+const svgNS = "http://www.w3.org/2000/svg";
+document.querySelectorAll("svg[data-sparkline]").forEach((svg) => {
+    const samples = svg.dataset.points.split(",").map(Number).filter(Number.isFinite);
+    if (samples.length < 2) return;
+    const { width, height } = svg.viewBox.baseVal;
+    const maximum = Math.max(...samples, 1);
+    const points = samples.map((value, i) => {
+        const x = i * width / (samples.length - 1);
+        const y = 2 + (height - 4) * (1 - value / maximum);
+        return x.toFixed(2) + "," + y.toFixed(2);
+    }).join(" ");
+    const area = document.createElementNS(svgNS, "polygon");
+    area.setAttribute("points", "0," + height + " " + points + " " + width + "," + height);
+    area.setAttribute("fill", "#e7effe");
+    const line = document.createElementNS(svgNS, "polyline");
+    line.setAttribute("points", points);
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "#356bd1");
+    line.setAttribute("stroke-width", "1.5");
+    svg.append(area, line);
+});
+
+document.querySelectorAll("[data-filter-table]").forEach((input) => {
+    const toolbar = input.closest(".table-toolbar");
+    const rows = Array.from(document.getElementById(input.dataset.filterTable).tBodies[0].rows);
+    toolbar.hidden = false;
+    input.addEventListener("input", () => {
+        const query = input.value.trim().toLowerCase();
+        let visible = 0;
+        for (const row of rows) {
+            const values = Array.from(row.querySelectorAll("input:not([type=hidden])"), (field) => field.value);
+            row.hidden = ![row.textContent, ...values].some((value) => value.toLowerCase().includes(query));
+            if (!row.hidden) visible++;
+        }
+        toolbar.querySelector("[data-filter-count]").textContent = query ? visible + " of " + rows.length : "";
+    });
+});

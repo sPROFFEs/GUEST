@@ -4,13 +4,15 @@ A modular VPN + firewall gateway you snapshot once and clone forever. Each insta
 
 - terminates WireGuard for a set of dev peers (managed via WGDashboard);
 - isolates an internal LAN behind it (Proxmox UI, lab VMs, anything you want sealed off);
-- enforces per-peer ACLs so a peer can only reach the destinations you whitelist (e.g. `192.168.100.211:8006` and nothing else);
+- supports per-peer allow and deny rules for destinations, protocols and ports.
 - optionally routes specific peers or specific internal hosts through Tor;
 - gives you a small web panel to manage all of the above without SSHing in.
 
 The design and rationale are in [ARCHITECTURE.md](ARCHITECTURE.md). This document is the operator guide.
 
-<img width="2506" height="1318" alt="{32D6C935-F37C-4F13-ACD8-D15325438933}" src="https://github.com/user-attachments/assets/976d6b35-d8b5-46b1-af38-81e88a99533f" />
+![Gateway overview with service status, interface traffic, and pending policy changes](docs/screenshots/overview.png)
+
+Panel screens with sample data: [Sign in](docs/screenshots/sign-in.png) · [WireGuard peers](docs/screenshots/wireguard-peers.png) · [Peer access rules](docs/screenshots/peer-access-rules.png) · [Internal hosts](docs/screenshots/internal-hosts.png) · [LAN egress](docs/screenshots/lan-egress.png) · [Users](docs/screenshots/users.png) · [Settings](docs/screenshots/settings.png) · [Audit log](docs/screenshots/audit-log.png) · [Mobile](docs/screenshots/mobile-peers.png)
 
 ---
 
@@ -179,20 +181,52 @@ WGDashboard has its own TLS toggle in its Settings page — turn it on there if 
 
 ---
 
+## Updating an installed panel
+
+On a gateway already installed with module 40, run these commands from the updated checkout:
+
+```bash
+sudo bash update-panel.sh --check
+sudo bash update-panel.sh
+```
+
+The check loads the new code and compiles its templates with the installed virtual environment and a temporary SQLite backup. The update retains the existing database, configuration, virtual environment, TLS certificates and systemd units. It then restarts only `gateway-panel.service` and verifies that the new sign-in page responds on its configured address. A failed startup or response check restores the previous panel code. The running firewall, WireGuard, Tor and DHCP services stay in place during this update.
+
+The command expects the standard module-40 paths and matching requirements and SQL migration files. It writes the previous app and a WAL-aware SQLite backup under `/var/backups/gateway-panel/release.*`. To restore a prior app manually, use its backup path:
+
+```bash
+backup=/var/backups/gateway-panel/release.REPLACE_WITH_BACKUP_ID
+sudo systemctl stop gateway-panel.service
+sudo rsync -a --delete "$backup/app/" /opt/gateway-panel/app/
+sudo systemctl start gateway-panel.service
+```
+
+The app-only rollback retains changes saved in SQLite after the update. Sign in again after rolling back if you received a new-format session cookie. Existing session cookies are accepted for up to 12 hours from the first startup of the updated panel.
+
+For a disposable local check of the panel and upgrade regressions:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r panel/requirements.txt httpx
+PYTHONPATH=panel .venv/bin/python -m unittest discover -s panel/tests -v
+```
+
+---
+
 ## 7. Day-to-day flow
 
 1. **Add a peer** in WGDashboard, hand the QR/config file to the dev.
 2. **Open the custom panel**, go to *Peers*, find the new peer, give it a label.
-3. **Click "edit" under ACLs**, add what they're allowed to reach. Example for the Proxmox UI:
+3. **Open Access rules for the peer**, add what they're allowed to reach. Example for the Proxmox UI:
    - `dst_cidr`: `192.168.100.211/32`
    - `proto`: `tcp`
    - `dport`: `8006`
    - `action`: `accept`
-4. **Click Apply** when the yellow "Pending changes" banner shows up.
+4. **Select Apply changes** in the top bar when pending changes are shown.
 
-That's it. Without an explicit ACL, a peer can reach **nothing** on the LAN — the `panel_forward` chain ends in an implicit drop.
+The default WireGuard forwarding rules allow access to the LAN when no peer ACL matches. For an allowlist-only policy, put the specific allow rules first and then add a drop rule for the LAN subnet (for example, `192.168.100.0/24`) using protocol `any` and an empty port.
 
-To take a peer offline temporarily, hit *Block: yes* on their row. To send their traffic via Tor, hit *Tor: on* (and make sure the Tor module is installed and enabled).
+To take a peer offline temporarily, turn on *Blocked* in their row. To send their traffic via Tor, turn on *Tor* (and make sure the Tor module is installed and enabled).
 
 ---
 

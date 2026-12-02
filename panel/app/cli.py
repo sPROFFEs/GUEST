@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import secrets
 import sys
 from pathlib import Path
 
@@ -30,8 +31,8 @@ def _create_admin(args) -> int:
     conn = dbmod.connect(Path(args.db))
     try:
         conn.execute(
-            "INSERT INTO users(username, pw_hash, role) VALUES(?, ?, 'admin')",
-            (args.username, auth.hash_password(args.password)),
+            "INSERT INTO users(username, pw_hash, role, pw_version) VALUES(?, ?, 'admin', ?)",
+            (args.username, auth.hash_password(args.password), secrets.randbits(52)),
         )
     finally:
         conn.close()

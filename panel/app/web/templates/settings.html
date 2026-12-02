@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}settings{% endblock %}
+{% block title %}Settings{% endblock %}
 {% block content %}
 
 <div class="page-header">
@@ -10,57 +10,29 @@
 </div>
 
 <article class="card">
-    <header>Service toggles</header>
+    <header><h2>Service toggles</h2></header>
     <div class="body">
-        <p class="muted note roomy">
-            These switches start or stop the underlying daemon. They do <strong>not</strong>
-            route traffic on their own — to send a specific peer or host through Tor,
-            use the per-row toggle on
-            <a href="/peers">Peers</a> or <a href="/hosts">Hosts</a>.
-        </p>
-        {% set labels = {
-            'wg_enabled':   ('WireGuard service',  'Tunnel for remote peers (wg-quick@wg0).'),
-            'tor_enabled':  ('Tor service',        'Daemon that carries marked traffic. Per-peer/host opt-in elsewhere.'),
-            'dhcp_enabled': ('DHCP / DNS service', 'dnsmasq for the internal LAN.'),
-        } %}
-        <div class="toggle-grid">
-            {% for key, value in settings.items() %}
-            {% set lbl = labels.get(key, (key, '')) %}
-            <form method="post" action="/settings/toggle" class="toggle-form toggle-card">
-                <input type="hidden" name="key" value="{{ key }}">
-                <div>
-                    <span>{{ lbl[0] }}</span>
-                    <small class="muted">{{ lbl[1] }}</small>
-                </div>
-                <button type="submit" class="switch {{ 'on' if value }}" aria-label="toggle {{ key }}"></button>
-            </form>
-            {% endfor %}
-        </div>
+        <p class="muted note">Service changes take effect immediately. Stopping WireGuard can disconnect your current session.</p>
+        {% include "service_controls.html" %}
     </div>
 </article>
 
 <article class="card">
-    <header>Apply pending changes</header>
+    <header><h2>Apply pending changes</h2></header>
     <div class="body">
-        <p style="margin-top:0">
-            Re-render <code>nftables</code> + <code>dnsmasq</code> from the database
-            and reload both services. Validated before swap; rolls back automatically
-            on failure.
+        <p>
+            Update the firewall and DHCP reservations from the current configuration.
+            On failure, the panel attempts to restore the previous files.
         </p>
         <form method="post" action="/apply">
-            <button type="submit">Apply now</button>
+            <button type="submit">Apply configuration</button>
         </form>
     </div>
 </article>
 
 <article class="card">
-    <header>Change your password</header>
+    <header><h2>Change your password</h2></header>
     <div class="body">
-        {% if password_flash %}
-        <div class="banner {{ 'banner-ok' if password_flash[0] == 'ok' else 'banner-error' }}">
-            <span>{{ password_flash[1] }}</span>
-        </div>
-        {% endif %}
         <form method="post" action="/me/password">
             <div class="form-grid">
                 <label>Current password

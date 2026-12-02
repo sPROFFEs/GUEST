@@ -1,145 +1,93 @@
+{% from "icons.html" import icon %}
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{{ gateway_name }} — {% block title %}panel{% endblock %}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Panel{% endblock %} · {{ gateway_name }}</title>
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800&family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
-    <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-    <link rel="stylesheet" href="/static/style.css">
-    <script src="/static/panel.js" defer></script>
+    <link rel="stylesheet" href="/static/style.css?v=2">
+    <script src="/static/panel.js?v=2" defer></script>
 </head>
 <body>
-{# ----- icon set used in the sidebar (inline SVG paths) -----------------#}
-{% macro icon(name) -%}
-<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-{%- if name == 'home' -%}<path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>
-{%- elif name == 'users' -%}<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
-{%- elif name == 'server' -%}<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/>
-{%- elif name == 'shield' -%}<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-{%- elif name == 'sliders' -%}<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
-{%- elif name == 'user' -%}<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
-{%- elif name == 'list' -%}<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
-{%- elif name == 'logout' -%}<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
-{%- elif name == 'external' -%}<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
-{%- elif name == 'check' -%}<polyline points="20 6 9 17 4 12"/>
-{%- endif -%}
-</svg>
-{%- endmacro %}
-
-{# ----- breadcrumb mapping ------------------------------------------------#}
-{% set crumbs = {
-    '/':           ('Overview', 'Dashboard'),
-    '/peers':      ('Network',  'Peers'),
-    '/hosts':      ('Network',  'Internal hosts'),
-    '/lan-egress': ('Network',  'LAN egress'),
-    '/users':      ('Admin',    'Users'),
-    '/settings':   ('Admin',    'Settings'),
-    '/audit':      ('Admin',    'Audit log'),
-} %}
 {% set path = request.url.path %}
-{% set crumb = crumbs.get(path) %}
-{% if not crumb %}
-    {% if path.startswith('/peers/') %}
-        {% set crumb = ('Network', 'Peer ACL') %}
-    {% else %}
-        {% set crumb = ('', '') %}
-    {% endif %}
-{% endif %}
-
+{% macro navlink(href, label, glyph) %}
+    {% set active = path == href or (href != '/' and path.startswith(href ~ '/')) %}
+    <a href="{{ href }}"{% if active %} class="active" aria-current="{{ 'page' if path == href else 'location' }}"{% endif %}>{{ icon(glyph) }}<span>{{ label }}</span></a>
+{% endmacro %}
+<a class="skip-link" href="#content">Skip to content</a>
 <div class="app">
     <aside class="sidebar">
-        <div class="brand">
-            <div class="logo">{{ gateway_name[:1] | upper }}</div>
-            <div class="name glitched" data-text="{{ gateway_name }}">{{ gateway_name }}</div>
-        </div>
-        <nav>
-            {% macro navlink(href, label, ico, match=None) -%}
-                {%- set m = match or href -%}
-                {%- set is_active = (path == href) if href == '/' else path.startswith(m) -%}
-                <a href="{{ href }}" class="{{ 'active' if is_active }}"
-                   {% if is_active %}aria-current="page"{% endif %}>{{ icon(ico) }}<span>{{ label }}</span></a>
-            {%- endmacro %}
-
-            <div class="section-label">Overview</div>
-            {{ navlink('/', 'Dashboard', 'home') }}
-
+        <a class="brand" href="/">
+            <span class="logo">{{ icon('network') }}</span>
+            <span class="brand-text"><strong>{{ gateway_name }}</strong><small>Gateway administration</small></span>
+        </a>
+        <button type="button" class="menu-btn secondary" aria-controls="panel-nav" aria-expanded="false" hidden>Menu</button>
+        <nav id="panel-nav" aria-label="Main navigation">
+            {{ navlink('/', 'Overview', 'home') }}
             <div class="section-label">Network</div>
-            {{ navlink('/peers',      'Peers',          'users') }}
-            {{ navlink('/hosts',      'Internal hosts', 'server') }}
-            {{ navlink('/lan-egress', 'LAN egress',     'shield') }}
-
-            <div class="section-label">Admin</div>
-            {{ navlink('/users',    'Users',     'user') }}
-            {{ navlink('/settings', 'Settings',  'sliders') }}
-            {{ navlink('/audit',    'Audit log', 'list') }}
+            {{ navlink('/peers', 'WireGuard peers', 'users') }}
+            {{ navlink('/hosts', 'Internal hosts', 'server') }}
+            {{ navlink('/lan-egress', 'LAN egress', 'shield') }}
+            <div class="section-label">Administration</div>
+            {{ navlink('/users', 'Users', 'user') }}
+            {{ navlink('/settings', 'Settings', 'sliders') }}
+            {{ navlink('/audit', 'Audit log', 'list') }}
+            <a class="external-nav" href="{{ wg_dashboard_url }}" target="_blank" rel="noopener noreferrer">
+                {{ icon('external') }}<span>WGDashboard</span><span class="sr-only"> (opens in a new tab)</span>
+            </a>
         </nav>
-
         <div class="who">
-            <div class="avatar">{{ user[:1] | upper if user else '?' }}</div>
-            <div class="who-text">
-                <div class="who-name">{{ user|default("?") }}</div>
-                <div class="who-role">admin</div>
-            </div>
+            <span class="avatar" aria-hidden="true">{{ user[:1] | upper }}</span>
+            <span class="who-text">{{ user }}</span>
             <form method="post" action="/logout">
-                <button type="submit" class="logout-btn" title="Sign out">{{ icon('logout') }}</button>
+                <button type="submit" class="logout-btn secondary" aria-label="Sign out" title="Sign out">{{ icon('logout') }}</button>
             </form>
         </div>
     </aside>
 
     <header class="topbar">
-        <div class="topbar-left">
-            <div class="menu-btn" aria-hidden="true">
-                <span></span><span></span><span></span>
-            </div>
-            <div class="breadcrumbs">
-                {% if crumb[0] %}
-                    <span>{{ crumb[0] }}</span>
-                    <span class="sep">/</span>
-                {% endif %}
-                <span class="current">{{ crumb[1] or 'Panel' }}</span>
-            </div>
-        </div>
+        <span class="topbar-title">Configuration</span>
         <div class="topbar-right">
             {% if last_error %}
-            <span class="pill err" title="{{ last_error }}">last apply failed</span>
+                <span class="badge badge-err">Apply failed</span>
+            {% elif not dirty and not pending_count %}
+                <span class="badge badge-ok">Up to date</span>
             {% endif %}
-            {% if pending_count and pending_count > 0 %}
-                <span class="pill warn">{{ pending_count }} pending</span>
+            {% if pending_count %}
+                <span class="badge badge-warn">{{ pending_count }} pending</span>
+            {% elif dirty %}
+                <span class="badge badge-warn">Changes pending</span>
+            {% endif %}
+            {% if dirty or pending_count or last_error %}
                 <form method="post" action="/apply">
-                    <button type="submit" class="topbar-btn">{{ icon('check') }} Apply</button>
+                    <button type="submit" class="topbar-btn">{{ icon('check') }} {{ 'Retry apply' if last_error else 'Apply changes' }}</button>
                 </form>
-            {% else %}
-                <span class="pill">All applied</span>
             {% endif %}
-            <a href="http://{{ request.url.hostname }}:10086" target="_blank" rel="noopener"
-               class="topbar-link" title="Open WGDashboard in a new tab">
-                WGDashboard {{ icon('external') }}
-            </a>
         </div>
     </header>
 
-    <main class="content">
-        {% if tor_warning %}
-        <div class="banner banner-warn">
-            <span><strong>Tor mismatch.</strong> {{ tor_warning }}</span>
-        </div>
+    <main class="content" id="content">
+        {% if last_error %}
+        <div class="banner banner-error" role="alert">{{ last_error }}</div>
         {% endif %}
-
+        {% if tor_warning %}
+        <div class="banner banner-warn" role="status"><span><strong>Tor routing requires attention.</strong> {{ tor_warning }}</span></div>
+        {% endif %}
+        {% if feedback %}
+        <div class="banner {{ 'banner-error' if feedback[0] == 'error' else 'banner-ok' }}" role="status">{{ feedback[1] }}</div>
+        {% endif %}
         {% block content %}{% endblock %}
     </main>
 </div>
 
-<dialog id="confirm-modal">
+<dialog id="confirm-modal" aria-labelledby="confirm-title" aria-describedby="confirm-modal-msg">
     <article>
-        <h3 id="confirm-modal-msg">Are you sure?</h3>
+        <h2 id="confirm-title">Confirm action</h2>
+        <p id="confirm-modal-msg"></p>
         <footer>
-            <button class="secondary" id="confirm-modal-cancel" type="button">Cancel</button>
-            <button id="confirm-modal-ok" type="button">Confirm</button>
+            <button class="secondary" id="confirm-modal-cancel" type="button" autofocus>Cancel</button>
+            <button class="btn-danger" id="confirm-modal-ok" type="button">Confirm</button>
         </footer>
     </article>
 </dialog>

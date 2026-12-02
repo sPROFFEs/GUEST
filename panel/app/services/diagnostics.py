@@ -1,7 +1,6 @@
 """Live health checks for the moving parts that aren't obvious from the UI.
 
-Each check returns ("ok"|"warn"|"err", "human message"). Cheap subprocess
-calls — runs on every dashboard render, not on a hot path."""
+Each check returns a name, status and message."""
 from __future__ import annotations
 
 import subprocess
@@ -31,35 +30,33 @@ def _is_listening(port: int) -> bool:
     return False
 
 
+def _output(*args: str) -> str | None:
+    try:
+        result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout
+
+
 def _service_active(svc: str) -> bool:
-    r = subprocess.run(
-        ["sudo", "/bin/systemctl", "is-active", svc],
-        capture_output=True, text=True,
-    )
-    return r.stdout.strip() == "active"
+    output = _output("sudo", "-n", "/usr/bin/systemctl", "is-active", svc)
+    return output is not None and output.strip() == "active"
 
 
 def _nft_set_count(set_name: str) -> int | None:
-    r = subprocess.run(
-        ["sudo", "/usr/sbin/nft", "list", "set", "inet", "gateway", set_name],
-        capture_output=True, text=True,
-    )
-    if r.returncode != 0:
+    output = _output("sudo", "-n", "/usr/sbin/nft", "list", "set", "inet", "gateway", set_name)
+    if output is None:
         return None
-    # Count IPs in the set: anything looking like an IPv4 in the elements line.
     import re
-    return len(re.findall(r"\b\d+\.\d+\.\d+\.\d+\b", r.stdout))
+    return len(re.findall(r"\b\d+\.\d+\.\d+\.\d+\b", output))
 
 
 def _ip_rule_present() -> bool:
-    r = subprocess.run(["ip", "rule"], capture_output=True, text=True)
-    return "fwmark 0x1 lookup 100" in r.stdout
+    return "fwmark 0x1 lookup 100" in (_output("ip", "rule") or "")
 
 
 def _ip_route_present() -> bool:
-    r = subprocess.run(["ip", "route", "show", "table", "100"],
-                       capture_output=True, text=True)
-    return "local default" in r.stdout
+    return "local default" in (_output("ip", "route", "show", "table", "100") or "")
 
 
 def tor_health(tor_trans_port: int = 9040) -> List[Tuple[str, str, str]]:

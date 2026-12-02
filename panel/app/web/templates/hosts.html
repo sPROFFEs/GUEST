@@ -1,62 +1,20 @@
 {% extends "base.html" %}
-{% block title %}hosts{% endblock %}
+{% block title %}Internal hosts{% endblock %}
 {% block content %}
 
 <div class="page-header">
     <div>
         <h1>Internal hosts</h1>
-        <p class="subtitle">Devices on the LAN behind this gateway. Discovered via DHCP leases + ARP.</p>
+        <p class="subtitle">Manage LAN devices, DHCP reservations, and per-device access.</p>
     </div>
     <form method="post" action="/hosts/scan">
-        <button type="submit" class="secondary outline">Scan now</button>
+        <button type="submit" class="secondary">Scan now</button>
     </form>
 </div>
 
 <article class="card">
-    <header>How to read the table</header>
-    <div class="body" style="font-size:.9rem">
-        <ul style="margin:0;padding-left:1.25rem">
-            <li><strong>Reserved = OFF</strong> (dynamic): the host gets whatever IP the DHCP pool
-                hands it. The IP shown here mirrors the current lease and updates on every scan
-                — you can't edit it, since dnsmasq decides.</li>
-            <li><strong>Reserved = ON</strong> (fixed): we write a <code>dhcp-host=MAC,IP</code>
-                line for this MAC. The host gets that exact IP on every renew. Edit the IP and
-                press <code>✓</code> to save.</li>
-            <li><strong>Blocked</strong>: drops outbound forward traffic from this host. It can
-                still talk to the gateway itself for DHCP/DNS.</li>
-            <li><strong>Tor</strong>: marks this host's outbound traffic so it goes through the
-                local Tor TransPort. Requires the Tor service to be running.</li>
-        </ul>
-        <p class="muted" style="margin:.6rem 0 0">
-            Toggle changes affect the database immediately. To translate them into actual nft /
-            dnsmasq rules, press <strong>Apply</strong> in the topbar.
-        </p>
-    </div>
-</article>
-
-<article class="card">
-    <header>Add static host</header>
-    <div class="body">
-        <p class="muted" style="margin:0 0 .75rem;font-size:.85rem">
-            Pre-register a host you know but haven't seen yet. Adding it here marks it as
-            reserved automatically, so the IP is fixed from the first lease onwards.
-        </p>
-        <form method="post" action="/hosts">
-            <div class="form-grid">
-                <label>MAC <input name="mac" placeholder="aa:bb:cc:dd:ee:ff" required pattern="^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$"></label>
-                <label>IP  <input name="ip"  placeholder="192.168.10.50" required oninput="validateCIDR(this)"></label>
-                <label>Hostname <input name="hostname" placeholder="optional"></label>
-            </div>
-            <div class="form-actions">
-                <button type="submit">Add host</button>
-            </div>
-        </form>
-    </div>
-</article>
-
-<article class="card">
     <header>
-        <span>{{ hosts|length }} host{{ "s" if hosts|length != 1 }}</span>
+        <h2>Discovered hosts <span class="badge badge-muted">{{ hosts|length }}</span></h2>
     </header>
     {% if not hosts %}
     <div class="body empty">
@@ -64,62 +22,68 @@
         <p>Hosts on the LAN will appear here as soon as they generate ARP traffic or get a DHCP lease.</p>
     </div>
     {% else %}
-    <div class="table-wrap">
-    <table class="data">
+    <div class="table-toolbar" hidden>
+        <label>Filter hosts
+            <input type="search" data-filter-table="hosts-table" placeholder="Search by name or address">
+        </label>
+        <small aria-live="polite" data-filter-count></small>
+    </div>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Internal hosts">
+    <table class="data responsive-data" id="hosts-table">
         <thead>
             <tr>
-                <th class="sortable" onclick="sortTable(this)">MAC</th>
-                <th class="sortable" onclick="sortTable(this)">IP</th>
-                <th class="sortable" onclick="sortTable(this)">Hostname</th>
-                <th class="cell-tight">Reserved</th>
-                <th class="cell-tight">Blocked</th>
-                <th class="cell-tight">Tor</th>
-                <th class="sortable" onclick="sortTable(this)">Last seen</th>
-                <th></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by MAC">MAC</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by IP">IP</button></th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Hostname">Hostname</button></th>
+                <th scope="col" class="cell-tight">Reserved</th>
+                <th scope="col" class="cell-tight">Blocked</th>
+                <th scope="col" class="cell-tight">Tor</th>
+                <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Last seen">Last seen</button></th>
+                <th scope="col">Actions</th>
             </tr>
         </thead>
         <tbody>
             {% for h in hosts %}
             <tr>
-                <td class="cell-tight"><code>{{ h.mac }}</code></td>
-                <td class="cell-tight">
+                <td data-label="MAC address" class="cell-tight"><code>{{ h.mac }}</code></td>
+                <td data-label="IP address" data-wide class="cell-tight">
                     {% if h.static %}
                     <form method="post" action="/hosts/{{ h.mac }}/ip" class="inline-edit">
-                        <input name="ip" value="{{ h.ip or '' }}" placeholder="—" oninput="validateCIDR(this)">
-                        <button class="btn-sm" type="submit" title="Save reserved IP">✓</button>
+                        <input name="ip" aria-label="Reserved IP address" value="{{ h.ip or '' }}" placeholder="—" data-validate="ip">
+                        <button class="btn-sm" type="submit">Save</button>
                     </form>
                     {% else %}
-                    <span class="mono" style="font-size:.85rem"
+                    <span class="mono"
                           title="Current DHCP lease — read-only because this host isn't reserved.">
                         {{ h.ip or "—" }}
                     </span>
                     {% endif %}
                 </td>
-                <td class="truncate" title="{{ h.hostname }}">{{ h.hostname or "" }}</td>
-                <td class="cell-tight">
+                <td data-label="Hostname" class="truncate" title="{{ h.hostname }}">{{ h.hostname or "" }}</td>
+                <td data-label="Reserved" class="cell-tight">
                     <form method="post" action="/hosts/{{ h.mac }}/toggle" class="toggle-form">
                         <input type="hidden" name="field" value="static">
-                        <button type="submit" class="switch {{ 'on' if h.static }}" aria-label="reserved lease"
+                        <button type="submit" class="switch {{ 'on' if h.static }}" role="switch" aria-checked="{{ 'true' if h.static else 'false' }}" aria-label="reserved lease"
                                 title="{{ 'Reserved (fixed IP)' if h.static else 'Dynamic (pool-assigned, IP can rotate)' }}"></button>
                     </form>
                 </td>
-                <td class="cell-tight">
+                <td data-label="Blocked" class="cell-tight">
                     <form method="post" action="/hosts/{{ h.mac }}/toggle" class="toggle-form">
                         <input type="hidden" name="field" value="blocked">
-                        <button type="submit" class="switch danger {{ 'on' if h.blocked }}" aria-label="block host"></button>
+                        <button type="submit" class="switch danger {{ 'on' if h.blocked }}" role="switch" aria-checked="{{ 'true' if h.blocked else 'false' }}" aria-label="block host"></button>
                     </form>
                 </td>
-                <td class="cell-tight">
+                <td data-label="Tor" class="cell-tight">
                     <form method="post" action="/hosts/{{ h.mac }}/toggle" class="toggle-form">
                         <input type="hidden" name="field" value="tor_routed">
-                        <button type="submit" class="switch {{ 'on' if h.tor_routed }}" aria-label="route via tor"></button>
+                        <button type="submit" class="switch {{ 'on' if h.tor_routed }}" role="switch" aria-checked="{{ 'true' if h.tor_routed else 'false' }}" aria-label="route via tor"></button>
                     </form>
                 </td>
-                <td class="cell-tight muted" style="font-size:.78rem">{{ h.last_seen or "—" }}</td>
-                <td class="cell-tight" style="text-align:right">
+                <td data-label="Last seen" class="cell-tight muted">{{ h.last_seen or "—" }}</td>
+                <td data-label="Actions" class="cell-tight">
                     <form method="post" action="/hosts/{{ h.mac }}/delete"
-                          onsubmit="return panelConfirm(this, 'Delete host {{ h.mac }}?')">
-                        <button class="btn-sm btn-danger" type="submit" title="Delete">✕</button>
+                          data-confirm="Delete host {{ h.mac }}?">
+                        <button class="btn-sm btn-danger" type="submit">Delete</button>
                     </form>
                 </td>
             </tr>
@@ -130,22 +94,28 @@
     {% endif %}
 </article>
 
-<article class="card danger">
-    <header>Danger zone</header>
+<article class="card">
+    <header><h2>Add DHCP reservation</h2></header>
     <div class="body">
-        <p style="margin-top:0">
-            <strong>Reset LAN state.</strong> Use this after cloning a template
-            or when the host list got polluted with stale entries: it deletes every
-            row in <code>internal_hosts</code>, empties the dnsmasq lease file
-            (<code>/var/lib/misc/dnsmasq.leases</code>), empties our reservations
-            file, and bounces dnsmasq so clients get fresh leases.
-        </p>
-        <p class="muted" style="font-size:.85rem">
-            This <strong>does not</strong> touch peers, peer ACLs, LAN egress rules,
-            users or audit log.
-        </p>
+        <form method="post" action="/hosts">
+            <div class="form-grid">
+                <label>MAC <input name="mac" placeholder="aa:bb:cc:dd:ee:ff" required pattern="^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$"></label>
+                <label>IP  <input name="ip"  placeholder="192.168.10.50" required data-validate="ip"></label>
+                <label>Hostname <input name="hostname" placeholder="optional"></label>
+            </div>
+            <div class="form-actions">
+                <button type="submit">Add host</button>
+            </div>
+        </form>
+    </div>
+</article>
+
+<article class="card danger">
+    <header><h2>Reset LAN state</h2></header>
+    <div class="body">
+        <p>Delete all discovered hosts, DHCP leases, and static reservations. Connected clients will need to renew their leases.</p>
         <form method="post" action="/hosts/reset"
-              onsubmit="return panelConfirm(this, 'Wipe ALL hosts, leases and reservations? Connected clients will renew their leases. This cannot be undone.')">
+              data-confirm="Wipe ALL hosts, leases and reservations? Connected clients will renew their leases. This cannot be undone.">
             <button class="btn-danger" type="submit">Reset LAN state</button>
         </form>
     </div>

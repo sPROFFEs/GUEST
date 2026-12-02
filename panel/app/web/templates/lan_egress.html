@@ -1,56 +1,28 @@
 {% extends "base.html" %}
-{% block title %}lan egress{% endblock %}
+{% block title %}LAN egress{% endblock %}
 {% block content %}
 
 <div class="page-header">
     <div>
         <h1>LAN egress control</h1>
         <p class="subtitle">
-            What hosts on <code>{{ lan_iface }}</code> ({{ lan_cidr }}) can reach beyond the gateway.
+            Limit outbound access from <code>{{ lan_iface }}</code> (<code>{{ lan_cidr }}</code>) through <code>{{ wan_iface }}</code>.
         </p>
     </div>
 </div>
 
 <article class="card">
-    <header>How this works</header>
-    <div class="body">
-        <p style="margin-top:0">
-            By default the gateway NATs <strong>everything</strong> from the
-            internal LAN out through <code>{{ wan_iface }}</code>. That includes
-            any private LAN reachable through the WAN side. Use this page to
-            seal that off:
-        </p>
-        <ol>
-            <li><strong>Restricted subnets</strong> below are <em>blocked</em>
-                for traffic originating in the internal LAN.</li>
-            <li><strong>Allowlist rules</strong> punch holes through that
-                block — they're evaluated <em>before</em> the drop.</li>
-            <li>Anything not matching either list (i.e. the public internet)
-                is <strong>allowed</strong>, just like before.</li>
-        </ol>
-        <p class="muted" style="margin-bottom:0">
-            Empty restricted-subnets list = no restriction at all (compatible
-            with setups where you don't need to seal off any private network).
-            Changes need <strong>Apply</strong> to take effect.
-        </p>
-    </div>
-</article>
-
-<!-- ===================== Restricted subnets ===================== -->
-
-<article class="card">
     <header>
-        <span>Restricted subnets ({{ subnets|length }})</span>
+        <h2>Restricted subnets <span class="badge badge-muted">{{ subnets|length }}</span></h2>
     </header>
     <div class="body">
-        <p class="muted" style="margin:0 0 .9rem">
-            Internal-LAN hosts <strong>cannot</strong> reach addresses in
-            these subnets unless an allowlist rule below matches.
+        <p class="muted">
+            Matching destinations are blocked unless an allow rule applies. Save your changes, then select <strong>Apply changes</strong>.
         </p>
-        <form method="post" action="/lan-egress/subnets" style="margin-bottom:1rem">
+        <form method="post" action="/lan-egress/subnets">
             <div class="form-grid">
                 <label>Network
-                    <input name="cidr" placeholder="192.168.100.0/24" required oninput="validateCIDR(this)">
+                    <input name="cidr" placeholder="192.168.100.0/24" required data-validate="cidr">
                     <small class="muted">Type a subnet (<code>192.168.100.0/24</code>) or a single IP — the slash isn't required.</small>
                 </label>
                 <label>Description
@@ -69,32 +41,32 @@
             Add a subnet above to start sealing it off.</p>
         </div>
         {% else %}
-        <div class="table-wrap">
-        <table class="data">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="LAN egress">
+        <table class="data responsive-data">
             <thead>
                 <tr>
-                    <th class="sortable" onclick="sortTable(this)">CIDR</th>
-                    <th class="sortable" onclick="sortTable(this)">Description</th>
-                    <th class="cell-tight">Enabled</th>
-                    <th></th>
+                    <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by CIDR">CIDR</button></th>
+                    <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Description">Description</button></th>
+                    <th scope="col" class="cell-tight">Enabled</th>
+                    <th scope="col">Actions</th>
                 </tr>
             </thead>
             <tbody>
             {% for s in subnets %}
                 <tr>
-                    <td class="cell-tight"><code>{{ s.cidr }}</code></td>
-                    <td class="truncate" title="{{ s.description }}">{{ s.description or "" }}</td>
-                    <td class="cell-tight">
+                    <td data-label="Subnet" class="cell-tight"><code>{{ s.cidr }}</code></td>
+                    <td data-label="Description" class="truncate" title="{{ s.description }}">{{ s.description or "" }}</td>
+                    <td data-label="Enabled" class="cell-tight">
                         <form method="post" action="/lan-egress/subnets/{{ s.cidr }}/toggle" class="toggle-form">
-                            <button type="submit" class="switch danger {{ 'on' if s.enabled }}"
+                            <button type="submit" class="switch danger {{ 'on' if s.enabled }}" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
                                     aria-label="{{ 'enabled' if s.enabled else 'disabled' }}"
                                     title="{{ 'blocking' if s.enabled else 'paused' }}"></button>
                         </form>
                     </td>
-                    <td class="cell-tight" style="text-align:right">
+                    <td data-label="Actions" class="cell-tight">
                         <form method="post" action="/lan-egress/subnets/{{ s.cidr }}/delete"
-                              onsubmit="return panelConfirm(this, 'Stop restricting {{ s.cidr }}?')">
-                            <button class="btn-sm btn-danger" type="submit" title="Delete">✕</button>
+                              data-confirm="Stop restricting {{ s.cidr }}?">
+                            <button class="btn-sm btn-danger" type="submit">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -106,22 +78,18 @@
     </div>
 </article>
 
-<!-- ===================== Allowlist rules ===================== -->
-
 <article class="card">
     <header>
-        <span>Allowlist exceptions ({{ rules|length }})</span>
+        <h2>Allow rules <span class="badge badge-muted">{{ rules|length }}</span></h2>
     </header>
     <div class="body">
-        <p class="muted" style="margin:0 0 .9rem">
-            Each rule punches a hole through the restricted subnets above —
-            internal-LAN hosts <em>can</em> reach the destination it describes.
-            Most narrow first: a more specific allow before a broader drop.
+        <p class="muted">
+            Allow rules take precedence over restricted subnets. Specify the destination, protocol, and optional port.
         </p>
-        <form method="post" action="/lan-egress/rules" style="margin-bottom:1rem">
+        <form method="post" action="/lan-egress/rules">
             <div class="form-grid">
                 <label>Destination
-                    <input name="dst_cidr" placeholder="192.168.100.211 or 192.168.100.0/24" required oninput="validateCIDR(this)">
+                    <input name="dst_cidr" placeholder="192.168.20.15" required data-validate="cidr">
                     <small class="muted">Single IP or subnet — the <code>/32</code> isn't required for hosts.</small>
                 </label>
                 <label>Protocol
@@ -132,7 +100,7 @@
                     </select>
                 </label>
                 <label>Port
-                    <input name="dport" placeholder="optional, e.g. 8006" inputmode="numeric" oninput="validatePort(this)">
+                    <input name="dport" placeholder="optional, e.g. 8006" inputmode="numeric" data-validate="port">
                 </label>
                 <label>Description
                     <input name="description" placeholder="Proxmox UI">
@@ -151,38 +119,38 @@
             can reach the public internet but nothing inside those subnets.</p>
         </div>
         {% else %}
-        <div class="table-wrap">
-        <table class="data">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="LAN egress">
+        <table class="data responsive-data">
             <thead>
                 <tr>
-                    <th class="sortable" onclick="sortTable(this)">#</th>
-                    <th class="sortable" onclick="sortTable(this)">Destination</th>
-                    <th class="cell-tight">Proto</th>
-                    <th class="cell-tight">Port</th>
-                    <th class="sortable" onclick="sortTable(this)">Description</th>
-                    <th class="cell-tight">Enabled</th>
-                    <th></th>
+                    <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by #">#</button></th>
+                    <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Destination">Destination</button></th>
+                    <th scope="col" class="cell-tight">Protocol</th>
+                    <th scope="col" class="cell-tight">Port</th>
+                    <th scope="col"><button type="button" class="sort-button" data-sort aria-label="Sort by Description">Description</button></th>
+                    <th scope="col" class="cell-tight">Enabled</th>
+                    <th scope="col">Actions</th>
                 </tr>
             </thead>
             <tbody>
             {% for r in rules %}
                 <tr>
-                    <td class="cell-tight muted">{{ r.id }}</td>
-                    <td class="cell-tight"><code>{{ r.dst_cidr }}</code></td>
-                    <td class="cell-tight">{{ r.proto }}</td>
-                    <td class="cell-tight">{{ r.dport or "—" }}</td>
-                    <td class="truncate" title="{{ r.description }}">{{ r.description or "" }}</td>
-                    <td class="cell-tight">
+                    <td data-label="Rule" class="cell-tight muted">{{ r.id }}</td>
+                    <td data-label="Destination" class="cell-tight"><code>{{ r.dst_cidr }}</code></td>
+                    <td data-label="Protocol" class="cell-tight">{{ r.proto }}</td>
+                    <td data-label="Port" class="cell-tight">{{ r.dport or "—" }}</td>
+                    <td data-label="Description" data-wide class="truncate" title="{{ r.description }}">{{ r.description or "" }}</td>
+                    <td data-label="Enabled" class="cell-tight">
                         <form method="post" action="/lan-egress/rules/{{ r.id }}/toggle" class="toggle-form">
-                            <button type="submit" class="switch {{ 'on' if r.enabled }}"
+                            <button type="submit" class="switch {{ 'on' if r.enabled }}" role="switch" aria-checked="{{ 'true' if r.enabled else 'false' }}"
                                     aria-label="toggle rule"
                                     title="{{ 'active' if r.enabled else 'paused' }}"></button>
                         </form>
                     </td>
-                    <td class="cell-tight" style="text-align:right">
+                    <td data-label="Actions" class="cell-tight">
                         <form method="post" action="/lan-egress/rules/{{ r.id }}/delete"
-                              onsubmit="return panelConfirm(this, 'Delete this allow rule?')">
-                            <button class="btn-sm btn-danger" type="submit" title="Delete">✕</button>
+                              data-confirm="Delete this allow rule?">
+                            <button class="btn-sm btn-danger" type="submit">Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -194,19 +162,17 @@
     </div>
 </article>
 
-<!-- ===================== Effective summary ===================== -->
-
 <article class="card">
-    <header>What hosts on the internal LAN can reach right now</header>
+    <header><h2>LAN egress policy preview</h2></header>
     <div class="body">
-        <ul style="margin:0;padding-left:1.25rem">
+        <ul>
             <li><span class="badge badge-ok">allowed</span>
                 Public internet (anything not in a restricted subnet).</li>
 
             {% set active_rules = rules | selectattr('enabled') | list %}
             {% if active_rules %}
                 {% for r in active_rules %}
-                <li style="margin-top:.35rem">
+                <li>
                     <span class="badge badge-ok">allowed</span>
                     <code>{{ r.dst_cidr }}</code>{% if r.proto != 'any' %} <small class="muted">({{ r.proto }}{% if r.dport %}:{{ r.dport }}{% endif %})</small>{% endif %}
                     {% if r.description %}<span class="muted">— {{ r.description }}</span>{% endif %}
@@ -217,7 +183,7 @@
             {% set active_subnets = subnets | selectattr('enabled') | list %}
             {% if active_subnets %}
                 {% for s in active_subnets %}
-                <li style="margin-top:.35rem">
+                <li>
                     <span class="badge badge-err">blocked</span>
                     <code>{{ s.cidr }}</code>
                     {% if s.description %}<span class="muted">— {{ s.description }}</span>{% endif %}
@@ -225,7 +191,7 @@
                 </li>
                 {% endfor %}
             {% else %}
-                <li style="margin-top:.35rem">
+                <li>
                     <span class="badge badge-muted">no restrictions</span>
                     Add a restricted subnet to start sealing things off.
                 </li>

@@ -22,11 +22,15 @@ class WGPeer:
         return first.split("/")[0]
 
 
-def list_peers(cmd: tuple = ("wg", "show", "wg0", "dump")) -> List[WGPeer]:
+def list_peers(cmd: tuple = ("wg", "show", "wg0", "dump"), *, fail_on_timeout: bool = False) -> List[WGPeer]:
     """`wg show <if> dump` first line is the interface; rest are peers."""
     try:
-        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
-    except (subprocess.CalledProcessError, FileNotFoundError):
+        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=3)
+    except subprocess.TimeoutExpired:
+        if fail_on_timeout:
+            raise
+        return []
+    except (subprocess.CalledProcessError, OSError):
         return []
 
     peers: List[WGPeer] = []

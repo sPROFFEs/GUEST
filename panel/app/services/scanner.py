@@ -36,10 +36,12 @@ class Discovery:
 
 
 def _from_leases() -> List[Discovery]:
-    if not DNSMASQ_LEASES.exists():
+    try:
+        lines = DNSMASQ_LEASES.read_text().splitlines()
+    except OSError:
         return []
     out: List[Discovery] = []
-    for line in DNSMASQ_LEASES.read_text().splitlines():
+    for line in lines:
         parts = line.split()
         if len(parts) < 4:
             continue
@@ -55,9 +57,9 @@ def _from_neigh(lan_iface: str) -> List[Discovery]:
     try:
         out = subprocess.check_output(
             ["ip", "-4", "neigh", "show", "dev", lan_iface],
-            text=True, stderr=subprocess.DEVNULL,
+            text=True, stderr=subprocess.DEVNULL, timeout=3,
         )
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except (subprocess.SubprocessError, OSError):
         return []
     discovered: List[Discovery] = []
     for line in out.splitlines():
@@ -88,24 +90,13 @@ def scan(lan_iface: str) -> List[Discovery]:
 def upsert_into_db(conn, discoveries: List[Discovery]) -> None:
     """Update internal_hosts. Existing rows keep their toggles (blocked,
     tor_routed, static, notes) and label; only ip/hostname/last_seen change."""
-    for d in discoveries:
-        # If the panel/operator has already set a hostname, don't overwrite it
-        # with an empty one from neigh — only the lease source provides one.
-        if d.hostname:
-            conn.execute(
-                "INSERT INTO internal_hosts(mac, ip, hostname, last_seen) "
-                "VALUES(?, ?, ?, datetime('now')) "
-                "ON CONFLICT(mac) DO UPDATE SET "
-                "  ip=excluded.ip, "
-                "  hostname=COALESCE(NULLIF(internal_hosts.hostname,''), excluded.hostname), "
-                "  last_seen=excluded.last_seen",
-                (d.mac, d.ip, d.hostname),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO internal_hosts(mac, ip, last_seen) "
-                "VALUES(?, ?, datetime('now')) "
-                "ON CONFLICT(mac) DO UPDATE SET "
-                "  ip=excluded.ip, last_seen=excluded.last_seen",
-                (d.mac, d.ip),
-            )
+    conn.executemany(
+        "INSERT INTO internal_hosts(mac, ip, hostname, last_seen) "
+        "VALUES(?, ?, ?, datetime('now')) "
+        "ON CONFLICT(mac) DO UPDATE SET "
+        "  ip=CASE WHEN internal_hosts.static=1 AND internal_hosts.ip IS NOT NULL "
+        "          THEN internal_hosts.ip ELSE excluded.ip END, "
+        "  hostname=COALESCE(NULLIF(internal_hosts.hostname, ''), excluded.hostname, internal_hosts.hostname), "
+        "  last_seen=excluded.last_seen",
+        ((d.mac, d.ip, d.hostname or None) for d in discoveries),
+    )

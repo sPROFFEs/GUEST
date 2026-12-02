@@ -11,7 +11,6 @@ def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 
@@ -27,6 +26,7 @@ def init_db(db_path: Path, migrations_dir: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
+        conn.execute("PRAGMA journal_mode = WAL")
         # Make sure the bookkeeping table exists before we query it. The very
         # first migration creates it too, but the query below needs it now.
         conn.executescript(
@@ -47,8 +47,8 @@ def init_db(db_path: Path, migrations_dir: Path) -> None:
 
 
 @contextmanager
-def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    conn.execute("BEGIN")
+def transaction(conn: sqlite3.Connection, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
+    conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield conn
         conn.execute("COMMIT")
@@ -87,3 +87,29 @@ def audit(conn: sqlite3.Connection, actor: str, action: str, target: str = "", d
         "INSERT INTO audit_log(actor, action, target, detail) VALUES(?, ?, ?, ?)",
         (actor, action, target, detail),
     )
+
+
+# Audit events that don't count as "pending changes" (they don't alter the
+# rendered ruleset / dnsmasq config).
+_NON_MUTATIONS = (
+    "apply.ok", "apply.fail",
+    "login", "logout",
+    "host.scan", "host.reset_fail", "peer.label", "settings.toggle", "settings.fail",
+    "user.password_changed", "user.create", "user.delete", "user.reset_password",
+)
+
+
+def pending_count(conn: sqlite3.Connection, after: int | None = None) -> int:
+    """Count audited changes from the last rendered database snapshot."""
+    if after is None:
+        stored = get_setting(conn, "applied_audit_id")
+        after = int(stored) if stored else conn.execute(
+            "SELECT COALESCE(MAX(id), 0) AS i FROM audit_log WHERE action='apply.ok'"
+        ).fetchone()["i"]
+    placeholders = ",".join(["?"] * len(_NON_MUTATIONS))
+    row = conn.execute(
+        f"SELECT COUNT(*) AS c FROM audit_log "
+        f"WHERE id > ? AND action NOT IN ({placeholders})",
+        (after, *_NON_MUTATIONS),
+    ).fetchone()
+    return int(row["c"])

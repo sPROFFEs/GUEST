@@ -34,7 +34,7 @@ def add_subnet(
     user: str = Depends(require_user),
 ):
     cidr = normalize_cidr(cidr)
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute(
             "INSERT INTO lan_restricted_subnets(cidr, description) VALUES(?, ?) "
@@ -48,7 +48,7 @@ def add_subnet(
 
 @router.post("/lan-egress/subnets/{cidr_path:path}/toggle")
 def toggle_subnet(cidr_path: str, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute(
             "UPDATE lan_restricted_subnets SET enabled = 1 - enabled WHERE cidr=?",
@@ -61,7 +61,7 @@ def toggle_subnet(cidr_path: str, request: Request, user: str = Depends(require_
 
 @router.post("/lan-egress/subnets/{cidr_path:path}/delete")
 def delete_subnet(cidr_path: str, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute("DELETE FROM lan_restricted_subnets WHERE cidr=?", (cidr_path,))
         dbmod.mark_dirty(conn)
@@ -85,7 +85,7 @@ def add_rule(
     dst_cidr = normalize_cidr(dst_cidr)
     dport_val = _parse_port(dport)
 
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute(
             "INSERT INTO lan_egress_rules(dst_cidr, proto, dport, description) "
@@ -103,7 +103,7 @@ def add_rule(
 
 @router.post("/lan-egress/rules/{rule_id}/toggle")
 def toggle_rule(rule_id: int, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute("UPDATE lan_egress_rules SET enabled = 1 - enabled WHERE id=?", (rule_id,))
         dbmod.mark_dirty(conn)
@@ -113,7 +113,7 @@ def toggle_rule(rule_id: int, request: Request, user: str = Depends(require_user
 
 @router.post("/lan-egress/rules/{rule_id}/delete")
 def delete_rule(rule_id: int, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         conn.execute("DELETE FROM lan_egress_rules WHERE id=?", (rule_id,))
         dbmod.mark_dirty(conn)

@@ -42,10 +42,10 @@ Todo corre nativo bajo systemd. No hay Docker.
 | `dnsmasq`             | dnsmasq             | DHCP + DNS para `eth1` (192.168.100.0/24)                |
 | `nftables`            | nftables            | Firewall, NAT, marcado para policy routing               |
 | `tor`                 | tor                 | TransPort+DNSPort (solo si `[modules.tor] enabled=true`) |
-| `gateway-panel`       | (nuestro)           | FastAPI + htmx, panel custom                             |
+| `gateway-panel`       | (nuestro)           | FastAPI, Jinja y recursos estáticos locales                             |
 | `gateway-scanner`     | (nuestro, timer)    | Escaneo periódico de hosts (`ip neigh`, ARP)             |
 
-**División de responsabilidades importante**: WGDashboard se queda como está, gestionando su `wg0.conf` y su SQLite propia. Nuestro panel **lee** la DB de WGDashboard (sólo lectura) para listar peers, y guarda metadata propia (ACLs, toggle Tor, etiquetas) referenciada por la pubkey del peer. Así no duplicamos lógica de WG ni peleamos por escribir el mismo fichero.
+**División de responsabilidades importante**: WGDashboard se queda como está, gestionando su `wg0.conf` y su SQLite propia. Nuestro panel obtiene los peers de `wg show wg0 dump` y guarda sus metadatos (ACL, Tor, etiquetas) por clave pública en su propia base SQLite. Así no duplicamos lógica de WG ni peleamos por escribir el mismo fichero.
 
 ---
 
@@ -186,47 +186,34 @@ CREATE TABLE users (
 
 ## 6. API del panel (FastAPI)
 
-Sesión por cookie firmada, login con usuario+password (+TOTP opcional). Toda mutación pasa por audit_log.
+El acceso se realiza con `POST /login`. La cookie firmada caduca a las 12 horas y los cambios de contraseña invalidan las sesiones anteriores del usuario.
 
-| Método | Ruta                                  | Descripción                                            |
-|--------|---------------------------------------|--------------------------------------------------------|
-| GET    | `/api/status`                         | Estado de wg/tor/dnsmasq, contadores tráfico, uptime   |
-| GET    | `/api/peers`                          | Lista de peers (join WGDashboard + peer_meta)          |
-| PATCH  | `/api/peers/{pubkey}`                 | Toggle blocked/tor_routed, editar label/notes          |
-| GET    | `/api/peers/{pubkey}/acl`             | Reglas ACL del peer                                    |
-| POST   | `/api/peers/{pubkey}/acl`             | Añadir regla ACL                                       |
-| DELETE | `/api/acl/{id}`                       | Borrar regla ACL                                       |
-| GET    | `/api/hosts`                          | Hosts internos (descubiertos + manuales)               |
-| POST   | `/api/hosts`                          | Alta manual (MAC + IP fija)                            |
-| PATCH  | `/api/hosts/{mac}`                    | Cambiar IP, toggle static/tor/blocked, label, notes    |
-| DELETE | `/api/hosts/{mac}`                    | Borrar entrada manual                                  |
-| GET    | `/api/settings`                       | Toggles + config de red                                |
-| PATCH  | `/api/settings`                       | Cambiar toggles                                        |
-| POST   | `/api/apply`                          | Renderiza templates + recarga servicios (idempotente)  |
-| GET    | `/api/audit?limit=100`                | Log de auditoría                                       |
-| POST   | `/api/auth/login`  /  `/auth/logout`  | Sesión                                                 |
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| GET | `/api/status` | Configuración pendiente y estado de los servicios |
+| GET | `/api/peers` | Estado de WireGuard y metadatos de los peers |
+| GET | `/api/peers/{pubkey}/acl` | Reglas de acceso del peer |
+| GET | `/api/hosts` | Hosts LAN descubiertos y reservas manuales |
+| POST | `/apply` | Regenerar y aplicar los archivos de red |
+| POST | `/logout` | Limpiar la cookie de sesión |
 
-**Patrón "stage + apply"**: las mutaciones tocan la DB y marcan `dirty=true` en memoria. El usuario ve un banner "hay cambios sin aplicar" y pulsa **Apply** para que el `applier` regenere ficheros y recargue. Esto evita reloads en cascada al hacer 10 cambios seguidos y permite previsualizar el diff de `nft` antes de aplicar.
+El resto de las operaciones de gestión se envían mediante formularios desde las vistas de pares, hosts, salida LAN, usuarios y ajustes.
+
+Las modificaciones de políticas quedan pendientes en SQLite. El operador selecciona **Apply changes** para regenerar los archivos de nftables y DHCP. El inicio y la parada de servicios se gestionan desde **Settings** y se ejecutan al cambiar el interruptor.
+
+Las ACL por peer se evalúan en orden de ID antes de la regla base de WireGuard hacia la LAN. Una regla que acepta o descarta termina la evaluación. El tráfico sin coincidencia sigue la política base.
 
 ---
 
-## 7. Pipeline de "apply"
+## 7. Pipeline de aplicación
 
-```
-DB ──► render Jinja ──► /etc/nftables.d/gateway.nft.new
-   ──►                ──► /etc/dnsmasq.d/gateway.conf.new
-   ──►                ──► /etc/wireguard/wg0.conf       (sólo si gestionamos WG; si lo gestiona WGDashboard, se omite)
-   ──►                ──► /etc/tor/torrc.d/gateway.new
+1. Leer una instantánea coherente de SQLite y registrar el ID de auditoría que corresponde a esa lectura.
+2. Renderizar `50-panel.nft.new` y `gateway-hosts.conf.new` en `/var/lib/gateway/render/`.
+3. Guardar los archivos activos en `/var/lib/gateway/snapshots/`, instalar los nuevos y validar el conjunto completo con `nft -c -f`.
+4. Cargar nftables y reiniciar dnsmasq si DHCP está habilitado. Si falla la aplicación, intentar restaurar y cargar los archivos anteriores.
+5. Registrar el resultado en la auditoría. Los cambios guardados después de la instantánea siguen pendientes.
 
-   validate (nft -c -f, dnsmasq --test)
-       │
-       ├─ ok  ──► swap atómico ──► systemctl reload nftables / dnsmasq / tor
-       │                       ──► audit_log "apply ok"
-       │
-       └─ fail ──► descartar .new, NO tocar producción, devolver error con stderr
-```
-
-Si el reload falla post-swap, hay un **rollback automático** al último snapshot (`/var/lib/gateway/snapshots/<ts>/`).
+El panel usa una conexión SQLite por petición y serializa las operaciones de red en su proceso. La actualización del código se ejecuta con `update-panel.sh` y reinicia únicamente el servicio del panel.
 
 ---
 
@@ -307,13 +294,13 @@ gateway/
 │   │   │   ├── nft_render.py
 │   │   │   ├── dnsmasq_render.py
 │   │   │   ├── tor_apply.py
-│   │   │   ├── wg_sync.py           ← lee la SQLite de WGDashboard
+│   │   │   ├── wg_sync.py           ← lee el estado de WireGuard
 │   │   │   └── scanner.py           ← `ip neigh` + ARP, escribe internal_hosts
 │   │   ├── templates_cfg/           ← Jinja para nft/dnsmasq/torrc
 │   │   │   ├── nftables.j2
 │   │   │   ├── dnsmasq.j2
 │   │   │   └── torrc.j2
-│   │   └── web/                     ← htmx + tailwind (CDN, sin build step)
+│   │   └── web/                     ← Jinja, CSS y JavaScript locales
 │   │       ├── templates/
 │   │       └── static/
 │   └── migrations/

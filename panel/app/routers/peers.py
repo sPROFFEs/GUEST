@@ -47,13 +47,13 @@ def _list(conn, cfg) -> list[dict]:
 
 
 def _flash(request: Request, kind: str, msg: str) -> RedirectResponse:
-    request.app.state.peer_flash = (kind, msg)
+    request.app.state.flashes.set(request, "/peers", kind, msg)
     return RedirectResponse(url="/peers", status_code=303)
 
 
 @router.get("/api/peers")
 def api_list(request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     cfg = request.app.state.cfg
     return {"peers": _list(conn, cfg)}
 
@@ -65,7 +65,7 @@ def toggle(pubkey: str, request: Request, field: str = Form(...), user: str = De
     if not _valid_pubkey(pubkey):
         return _flash(request, "error", "Invalid peer key.")
 
-    conn = request.app.state.db
+    conn = request.state.db
     try:
         with dbmod.transaction(conn):
             conn.execute(
@@ -89,7 +89,7 @@ def set_label(pubkey: str, request: Request, label: str = Form(""), user: str = 
     if not _valid_pubkey(pubkey):
         return _flash(request, "error", "Invalid peer key.")
 
-    conn = request.app.state.db
+    conn = request.state.db
     try:
         with dbmod.transaction(conn):
             conn.execute(

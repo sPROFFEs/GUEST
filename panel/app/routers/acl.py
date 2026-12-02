@@ -26,7 +26,7 @@ def _parse_port(value: str) -> int | None:
 
 @router.get("/api/peers/{pubkey:path}/acl")
 def api_list(pubkey: str, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     rows = conn.execute(
         "SELECT * FROM acl_rules WHERE peer_pubkey=? ORDER BY id", (pubkey,)
     ).fetchall()
@@ -49,7 +49,7 @@ def add(
         raise HTTPException(400, "bad action")
     dst_cidr = normalize_cidr(dst_cidr)
     dport_val = _parse_port(dport)
-    conn = request.app.state.db
+    conn = request.state.db
     with dbmod.transaction(conn):
         # Make sure the peer_meta row exists (FK-like; we don't enforce FK
         # because pubkey could be added before WG handshake).
@@ -69,7 +69,7 @@ def add(
 
 @router.post("/acl/{rule_id}/toggle")
 def toggle(rule_id: int, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     row = conn.execute("SELECT peer_pubkey FROM acl_rules WHERE id=?", (rule_id,)).fetchone()
     if not row:
         raise HTTPException(404, "not found")
@@ -82,7 +82,7 @@ def toggle(rule_id: int, request: Request, user: str = Depends(require_user)):
 
 @router.post("/acl/{rule_id}/delete")
 def delete(rule_id: int, request: Request, user: str = Depends(require_user)):
-    conn = request.app.state.db
+    conn = request.state.db
     row = conn.execute("SELECT peer_pubkey FROM acl_rules WHERE id=?", (rule_id,)).fetchone()
     if not row:
         raise HTTPException(404, "not found")

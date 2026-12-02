@@ -1,0 +1,17 @@
+{% set labels = {
+    'wg_enabled': ('WireGuard', 'Remote peer tunnels'),
+    'tor_enabled': ('Tor', 'Routing for marked devices and peers'),
+    'dhcp_enabled': ('DHCP / DNS', 'Address leases and DNS for the internal LAN'),
+} %}
+<div class="toggle-grid">
+    {% for key, value in settings.items() %}
+    {% set label, description = labels[key] %}
+    <form method="post" action="/settings/toggle" class="toggle-card"
+          {% if value and key == 'wg_enabled' %}data-confirm="Stop WireGuard? Your connection to this panel may be interrupted."{% endif %}>
+        <input type="hidden" name="key" value="{{ key }}">
+        <div><strong>{{ label }}</strong><small class="muted">{{ description }}</small></div>
+        <button type="submit" class="switch {{ 'on' if value }}" role="switch"
+                aria-checked="{{ 'true' if value else 'false' }}" aria-label="{{ label }}"></button>
+    </form>
+    {% endfor %}
+</div>
